@@ -1,12 +1,5 @@
-#
-# Copyright (C) 2025-present by TheAloneTeam@Github, < https://github.com/TheAloneTeam >.
-#
-# This file is part of < https://github.com/TheAloneTeam/KartikMusic > project,
-# and is released under the "MIT License".
-# Please see < https://github.com/TheAloneTeam/KartikMusic/blob/master/LICENSE >
-#
 # All rights reserved.
-#
+
 
 import asyncio
 import time
@@ -130,6 +123,7 @@ class TgCall(PyTgCalls):
         queue.clear(chat_id)
         await db.remove_call(chat_id)
         await db.set_loop(chat_id, 0)
+        self.restarting.pop(chat_id, None)
 
         try:
             await client.leave_call(chat_id, close=False)
@@ -147,49 +141,51 @@ class TgCall(PyTgCalls):
             task.cancel()
 
         self.restarting[chat_id] += 1
-        if await db.get_call(chat_id):
-            await asyncio.sleep(0.5)
-        client = await db.get_assistant(chat_id)
-        _lang = await lang.get_lang(chat_id)
-        _thumb_mode = await db.get_thumb_mode(chat_id)
-        _thumb = (
-            (
-                await thumb.generate(media)
-                if isinstance(media, Track)
-                else config.DEFAULT_THUMB
-            )
-            if config.THUMB_GEN and _thumb_mode
-            else None
-        )
-
-        if not media.file_path:
-            await message.edit_text(_lang["error_no_file"].format(config.SUPPORT_CHAT))
-            return await self.play_next(chat_id)
-
-        ffmpeg_params = (
-            "-re "
-            + (f"-ss {seek_time} " if seek_time > 1 else "")
-            + ("-vn" if not media.video else "")
-        ).strip()
-
-        stream = types.MediaStream(
-            media_path=media.file_path,
-            audio_parameters=types.AudioQuality.HIGH,
-            video_parameters=types.VideoQuality.HD_720p,
-            audio_flags=types.MediaStream.Flags.REQUIRED,
-            video_flags=(
-                types.MediaStream.Flags.AUTO_DETECT
-                if media.video
-                else types.MediaStream.Flags.IGNORE
-            ),
-            ffmpeg_parameters=ffmpeg_params or None,
-        )
-
         try:
-            if seek_time or await db.get_call(chat_id):
-                await client.play(chat_id, stream)
-            else:
-                await client.play(chat_id, stream)
+            if await db.get_call(chat_id):
+                await asyncio.sleep(0.5)
+            client = await db.get_assistant(chat_id)
+            _lang = await lang.get_lang(chat_id)
+            _thumb_mode = await db.get_thumb_mode(chat_id)
+            _thumb = (
+                (
+                    await thumb.generate(media)
+                    if isinstance(media, Track)
+                    else config.DEFAULT_THUMB
+                )
+                if config.THUMB_GEN and _thumb_mode
+                else None
+            )
+
+            if not media.file_path:
+                try:
+                    await message.edit_text(
+                        _lang["error_no_file"].format(config.SUPPORT_CHAT)
+                    )
+                except Exception:
+                    pass
+                return await self.play_next(chat_id)
+
+            ffmpeg_params = (
+                "-re "
+                + (f"-ss {seek_time} " if seek_time > 1 else "")
+                + ("-vn" if not media.video else "")
+            ).strip()
+
+            stream = types.MediaStream(
+                media_path=media.file_path,
+                audio_parameters=types.AudioQuality.HIGH,
+                video_parameters=types.VideoQuality.HD_720p,
+                audio_flags=types.MediaStream.Flags.REQUIRED,
+                video_flags=(
+                    types.MediaStream.Flags.AUTO_DETECT
+                    if media.video
+                    else types.MediaStream.Flags.IGNORE
+                ),
+                ffmpeg_parameters=ffmpeg_params or None,
+            )
+
+            await client.play(chat_id, stream)
 
             media.played_at = time.time()
             if seek_time:
@@ -239,33 +235,56 @@ class TgCall(PyTgCalls):
                 self._prepare_next(chat_id)
             )
         except FileNotFoundError:
-            await message.edit_text(_lang["error_no_file"].format(config.SUPPORT_CHAT))
+            try:
+                await message.edit_text(
+                    _lang["error_no_file"].format(config.SUPPORT_CHAT)
+                )
+            except Exception:
+                pass
             await self.play_next(chat_id)
         except exceptions.NoActiveGroupCall:
             await self.stop(chat_id)
-            await message.edit_text(_lang["error_no_call"])
+            try:
+                await message.edit_text(_lang["error_no_call"])
+            except Exception:
+                pass
         except exceptions.NoAudioSourceFound:
-            await message.edit_text(_lang["error_no_audio"])
+            try:
+                await message.edit_text(_lang["error_no_audio"])
+            except Exception:
+                pass
             await self.play_next(chat_id)
-        except (asyncio.TimeoutError, TimeoutError):
-            await message.edit_text(_lang["error_tg_server"])
+        except (
+            asyncio.TimeoutError,
+            TimeoutError,
+            ConnectionError,
+            ConnectionNotFound,
+            TelegramServerError,
+        ) as e:
+            logger.warning(f"Stream/call transient error in {chat_id}: {e}")
+            try:
+                await message.edit_text(_lang["error_tg_server"])
+            except Exception:
+                pass
             await self.play_next(chat_id)
-        except (ConnectionError, ConnectionNotFound, TelegramServerError):
-            await self.stop(chat_id)
-            await message.edit_text(_lang["error_tg_server"])
         except RTMPStreamingUnsupported:
             await self.stop(chat_id)
-            await message.edit_text(_lang["error_rtmp"])
+            try:
+                await message.edit_text(_lang["error_rtmp"])
+            except Exception:
+                pass
         finally:
-            await asyncio.sleep(5)
-            self.restarting[chat_id] -= 1
+            await asyncio.sleep(3)
+            self.restarting[chat_id] = max(0, self.restarting[chat_id] - 1)
 
     async def replay(self, chat_id: int) -> None:
         if not await db.get_call(chat_id):
             return
 
         media = queue.get_current(chat_id)
-        if media and media.message_id:
+        if not media:
+            return
+        if media.message_id:
             try:
                 await app.delete_messages(chat_id, media.message_id)
             except Exception:
@@ -339,14 +358,15 @@ class TgCall(PyTgCalls):
                             )
                             if not media.file_path:
                                 await self.stop(chat_id)
-                                try:
-                                    return await msg.edit_text(
-                                        _lang["error_no_file"].format(
-                                            config.SUPPORT_CHAT
+                                if msg:
+                                    try:
+                                        return await msg.edit_text(
+                                            _lang["error_no_file"].format(
+                                                config.SUPPORT_CHAT
+                                            )
                                         )
-                                    )
-                                except Exception:
-                                    pass
+                                    except Exception:
+                                        pass
                                 return
 
                         media.message_id = msg.id
@@ -366,8 +386,6 @@ class TgCall(PyTgCalls):
                         chat_id, _lang["play_skipped"].format(skip_user)
                     )
                 return await app.send_message(chat_id, _lang["queue_finished"])
-
-        # If we reached here, media was already retrieved by queue.get_next above
 
         msg = None
         if media.message_id:
