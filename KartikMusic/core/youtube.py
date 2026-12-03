@@ -287,7 +287,7 @@ class YouTube:
     async def get_client(self):
         if self._client is None or self._client.closed:
             self._client = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=30.0, connect=5.0, sock_connect=5.0)
+                timeout=aiohttp.ClientTimeout(total=120.0, connect=8.0, sock_connect=8.0)
             )
         return self._client
 
@@ -331,6 +331,12 @@ class YouTube:
     async def save_cookies(self, urls: list[str]) -> None:
         logger.info("Saving cookies from urls...")
         os.makedirs(self.cookie_dir, exist_ok=True)
+        for existing in os.listdir(self.cookie_dir):
+            if existing.endswith(".txt"):
+                try:
+                    os.remove(f"{self.cookie_dir}/{existing}")
+                except Exception:
+                    pass
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=15.0)
         ) as session:
@@ -345,9 +351,13 @@ class YouTube:
                 try:
                     async with session.get(link) as resp:
                         resp.raise_for_status()
+                        content = await resp.read()
+                        if not content or not content.strip():
+                            logger.warning(f"Empty cookie content from {link}")
+                            continue
                         file_path = f"{self.cookie_dir}/cookies_{idx}.txt"
                         with open(file_path, "wb") as fw:
-                            fw.write(await resp.read())
+                            fw.write(content)
                 except Exception as e:
                     logger.warning(f"Failed to download cookie from {link}: {e}")
         self.checked = False
@@ -526,7 +536,6 @@ class YouTube:
             except Exception as e:
                 logger.error(f"Error fetching details for {query}: {e}")
 
-        # Primary search via API with fast timeout
         params = self._get_params({"query": query, "limit": 1})
         try:
             async with client.get(
@@ -558,7 +567,6 @@ class YouTube:
         except Exception as e:
             logger.error(f"Error in search from API: {e}")
 
-        # Fallback to py_yt VideosSearch
         try:
             _search = VideosSearch(query, limit=1, with_live=False)
             results = await asyncio.wait_for(_search.next(), timeout=5)
@@ -583,7 +591,6 @@ class YouTube:
         except Exception:
             pass
 
-        # Last-resort local yt-dlp search fallback
         try:
             res_local = await asyncio.to_thread(_safe_search_ytdlp, query)
             if res_local and res_local.get("result"):
@@ -683,6 +690,41 @@ class YouTube:
         return tracks
 
     async def prefetch(self, link: str, video: bool = False):
+        dl_type = "video" if video else "audio"
+        link = self._clean_link(link)
+
+        now = time.time()
+        regex = (
+            r"(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)"
+            r"([^\"&?\/\s]{11})"
+        )
+        match = re.search(regex, link)
+        vidid = match.group(1) if match else link
+
+        cache_key = f"{vidid}_{dl_type}"
+        if cache_key in self._recent_prefetches:
+            if now - self._recent_prefetches[cache_key] < 30:
+                return True
+
+        self._recent_prefetches[cache_key] = now
+        if len(self._recent_prefetches) > 100:
+            self._recent_prefetches = {
+                k: v for k, v in self._recent_prefetches.items() if now - v < 300
+            }
+
+        client = await self.get_client()
+        params = self._get_params(
+            {"query": link, "dl_type": dl_type, "prefetch": "true"}
+        )
+        try:
+            async with client.get(
+                f"{self.api_url}/download",
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ):
+                return True
+        except Exception as e:
+            logger.debug(f"Prefetch failed for {link}: {e}")
         return False
 
     async def _innertube_search(self, query: str, limit: int = 1) -> list[dict]:
@@ -992,14 +1034,28 @@ class YouTube:
         url = actual_id if is_url else (self.base + actual_id)
         dl_type = "video" if video else "audio"
 
+        asyncio.create_task(self.prefetch(url, video=video))
+
         if self.api_key:
             safe_query = urllib.parse.quote(
                 url if is_url else f"youtube.com/{actual_id}"
             )
             ext = "mp4" if video else "mp3"
-            return f"{self.api_url}/downloads/{self.api_key}/{safe_query}.{ext}"
+            stream_url = f"{self.api_url}/downloads/{self.api_key}/{safe_query}.{ext}"
+        else:
+            stream_url = await download_assistant(url, dl_type)
 
-        return await download_assistant(url, dl_type)
+        try:
+            client = await self.get_client()
+            async with client.get(
+                stream_url, timeout=aiohttp.ClientTimeout(total=15)
+            ) as resp:
+                if resp.status in [200, 206]:
+                    await resp.content.read(self.chunk_size)
+        except Exception as e:
+            logger.debug(f"Stream warm-up check skipped/timed out for {video_id}: {e}")
+
+        return stream_url
 
     async def extract_async(self, url: str) -> dict[str, Any]:
         client = await self.get_client()
