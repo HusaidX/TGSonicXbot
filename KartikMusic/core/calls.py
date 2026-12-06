@@ -185,7 +185,20 @@ class TgCall(PyTgCalls):
                 ffmpeg_parameters=ffmpeg_params or None,
             )
 
-            await client.play(chat_id, stream)
+            try:
+                await client.play(chat_id, stream)
+            except (
+                asyncio.TimeoutError,
+                TimeoutError,
+                ConnectionError,
+                ConnectionNotFound,
+                TelegramServerError,
+            ) as first_err:
+                logger.warning(
+                    f"Retrying client.play in {chat_id} after {type(first_err).__name__}: {first_err!r}"
+                )
+                await asyncio.sleep(1.5)
+                await client.play(chat_id, stream)
 
             media.played_at = time.time()
             if seek_time:
@@ -261,7 +274,9 @@ class TgCall(PyTgCalls):
             ConnectionNotFound,
             TelegramServerError,
         ) as e:
-            logger.warning(f"Stream/call transient error in {chat_id}: {e}")
+            logger.warning(
+                f"Stream/call transient error in {chat_id} [{type(e).__name__}]: {e!r}"
+            )
             try:
                 await message.edit_text(_lang["error_tg_server"])
             except Exception:
