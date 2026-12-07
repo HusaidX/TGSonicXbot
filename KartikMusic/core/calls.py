@@ -130,6 +130,15 @@ class TgCall(PyTgCalls):
         except Exception:
             pass
 
+    async def _play_with_timeout(
+        self,
+        client: PyTgCalls,
+        chat_id: int,
+        stream: types.MediaStream,
+        timeout: float = 25.0,
+    ) -> None:
+        await asyncio.wait_for(client.play(chat_id, stream), timeout=timeout)
+
     async def play_media(
         self,
         chat_id: int,
@@ -186,7 +195,7 @@ class TgCall(PyTgCalls):
             )
 
             try:
-                await client.play(chat_id, stream)
+                await self._play_with_timeout(client, chat_id, stream, timeout=25.0)
             except (
                 asyncio.TimeoutError,
                 TimeoutError,
@@ -197,8 +206,8 @@ class TgCall(PyTgCalls):
                 logger.warning(
                     f"Retrying client.play in {chat_id} after {type(first_err).__name__}: {first_err!r}"
                 )
-                await asyncio.sleep(1.5)
-                await client.play(chat_id, stream)
+                await asyncio.sleep(2.0)
+                await self._play_with_timeout(client, chat_id, stream, timeout=30.0)
 
             media.played_at = time.time()
             if seek_time:
