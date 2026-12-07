@@ -1,12 +1,5 @@
-#
-# Copyright (C) 2025-present by TheAloneTeam@Github, < https://github.com/TheAloneTeam >.
-#
-# This file is part of < https://github.com/TheAloneTeam/KartikMusic > project,
-# and is released under the "MIT License".
-# Please see < https://github.com/TheAloneTeam/KartikMusic/blob/master/LICENSE >
-#
 # All rights reserved.
-#
+
 
 import os
 import re
@@ -33,7 +26,7 @@ async def _controls(_, query: types.CallbackQuery):
     args = query.data.split()
     action, chat_id = args[1], int(args[2])
     qaction = len(args) == 4
-    user = query.from_user.mention
+    user = query.from_user.mention if query.from_user else "Admin"
 
     if not await db.get_call(chat_id):
         try:
@@ -56,6 +49,9 @@ async def _controls(_, query: types.CallbackQuery):
     except errors.QueryIdInvalid:
         pass
 
+    status = None
+    reply = ""
+
     if action == "pause":
         if not await db.playing(chat_id):
             return await query.answer(
@@ -77,6 +73,7 @@ async def _controls(_, query: types.CallbackQuery):
             return await query.edit_message_reply_markup(
                 reply_markup=buttons.queue_markup(chat_id, query.lang["playing"], True)
             )
+        status = None
         reply = query.lang["play_resumed"].format(user)
 
     elif action == "skip":
@@ -109,7 +106,8 @@ async def _controls(_, query: types.CallbackQuery):
 
     elif action == "replay":
         media = queue.get_current(chat_id)
-        media.user = user
+        if media:
+            media.user = user
         await Kartik.replay(chat_id)
         status = query.lang["replayed"]
         reply = query.lang["play_replayed"].format(user)
@@ -180,21 +178,33 @@ async def _controls(_, query: types.CallbackQuery):
         if action in ["skip", "replay", "stop"]:
             await query.message.reply_text(reply, quote=False)
             await query.message.delete()
-        else:
-            mtext = re.sub(
-                r"\n\n<blockquote>.*?</blockquote>",
-                "",
-                query.message.caption.html or query.message.text.html,
-                flags=re.DOTALL,
-            )
-            keyboard = buttons.controls(
-                chat_id,
-                status=status if action != "resume" else None,
-                lang=query.lang,
-            )
-        await query.edit_message_text(
-            f"{mtext}\n\n<blockquote>{reply}</blockquote>", reply_markup=keyboard
+            return
+
+        has_caption = bool(query.message.caption)
+        raw_html = (
+            query.message.caption.html
+            if has_caption
+            else (query.message.text.html if query.message.text else "")
         )
+        mtext = re.sub(r"\n\n<blockquote>.*?</blockquote>", "", raw_html, flags=re.DOTALL)
+        keyboard = buttons.controls(
+            chat_id,
+            status=status,
+            lang=query.lang,
+        )
+        updated_content = (
+            f"{mtext}\n\n<blockquote>{reply}</blockquote>" if reply else mtext
+        )
+        if has_caption:
+            await query.edit_message_caption(
+                caption=updated_content,
+                reply_markup=keyboard,
+            )
+        else:
+            await query.edit_message_text(
+                text=updated_content,
+                reply_markup=keyboard,
+            )
     except Exception:
         pass
 
@@ -244,7 +254,6 @@ async def song_download_cb(_, query: types.CallbackQuery):
 
     await query.answer(query.lang["play_downloading"], show_alert=True)
 
-    # We edit the message to show downloading status on the caption to keep it tidy
     try:
         await query.edit_message_caption(
             caption=f"{query.message.caption}\n\n<b>Downloading...</b>",
@@ -263,7 +272,6 @@ async def song_download_cb(_, query: types.CallbackQuery):
     if not url.startswith(("http://", "https://")):
         file_path = url
     else:
-        # Download the file locally to avoid WEBPAGE_MEDIA_EMPTY
         try:
             ext = "mp4" if dl_type == "video" else "mp3"
             file_path = f"cache/{vid_id}.{ext}"
@@ -288,7 +296,6 @@ async def song_download_cb(_, query: types.CallbackQuery):
                 video=media_to_send, caption=f"<b>Downloaded via {app.name}</b>"
             )
 
-        # Cleanup status message
         await query.edit_message_caption(
             caption=query.message.caption.split("\n\n<b>Downloading...</b>")[0],
             reply_markup=query.message.reply_markup,
@@ -323,8 +330,8 @@ async def _settings_cb(_, query: types.CallbackQuery):
         _delete = not _delete
         await db.set_cmd_delete(chat_id, _delete)
     elif cmd[1] == "play":
-        await db.set_play_mode(chat_id, _admin)
         _admin = not _admin
+        await db.set_play_mode(chat_id, _admin)
     elif cmd[1] == "autoplay":
         _autoplay = not _autoplay
         await db.set_autoplay(chat_id, _autoplay)
