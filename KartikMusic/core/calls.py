@@ -11,6 +11,7 @@ from ntgcalls import (
     RTMPStreamingUnsupported,
     TelegramServerError,
 )
+from pyrogram import errors
 from pyrogram.types import InputMediaPhoto, Message
 from pytgcalls import PyTgCalls, exceptions, types
 from pytgcalls.pytgcalls_session import PyTgCallsSession
@@ -45,6 +46,41 @@ class TgCall(PyTgCalls):
             media.played_at = time.time()
 
         return await client.resume(chat_id)
+
+    async def _safe_delete_message(self, chat_id: int, message_id: int) -> None:
+        try:
+            await app.delete_messages(chat_id, message_id)
+        except (errors.ChannelInvalid, errors.PeerIdInvalid, errors.ChannelPrivate):
+            logger.debug(
+                f"Ignored invalid/private chat while deleting message in {chat_id}"
+            )
+        except Exception:
+            pass
+
+    async def _safe_send_message(self, chat_id: int, text: str, reply_markup=None):
+        try:
+            return await app.send_message(
+                chat_id=chat_id, text=text, reply_markup=reply_markup
+            )
+        except (errors.ChannelInvalid, errors.PeerIdInvalid, errors.ChannelPrivate):
+            logger.debug(
+                f"Ignored invalid/private chat while sending message to {chat_id}"
+            )
+            return None
+        except Exception:
+            return None
+
+    async def _safe_edit_text(
+        self, message: Message | None, text: str, reply_markup=None
+    ):
+        if not message:
+            return None
+        try:
+            return await message.edit_text(text=text, reply_markup=reply_markup)
+        except (errors.ChannelInvalid, errors.PeerIdInvalid, errors.ChannelPrivate):
+            return None
+        except Exception:
+            return None
 
     async def _prepare_next(self, chat_id: int) -> None:
         try:
@@ -113,20 +149,26 @@ class TgCall(PyTgCalls):
         if task := self.prefetch_tasks.pop(chat_id, None):
             task.cancel()
 
-        client = await db.get_assistant(chat_id)
         media = queue.get_current(chat_id)
         if media and media.message_id:
-            try:
-                await app.delete_messages(chat_id, media.message_id)
-            except Exception:
-                pass
+            await self._safe_delete_message(chat_id, media.message_id)
+
         queue.clear(chat_id)
-        await db.remove_call(chat_id)
-        await db.set_loop(chat_id, 0)
+        try:
+            await db.remove_call(chat_id)
+            await db.set_loop(chat_id, 0)
+        except Exception:
+            pass
         self.restarting.pop(chat_id, None)
 
         try:
-            await client.leave_call(chat_id, close=False)
+            client = await db.get_assistant(chat_id)
+            if client:
+                await client.leave_call(chat_id, close=False)
+        except (errors.ChannelInvalid, errors.PeerIdInvalid, errors.ChannelPrivate):
+            logger.debug(
+                f"Ignored invalid/private chat while leaving call in {chat_id}"
+            )
         except Exception:
             pass
 
@@ -167,12 +209,9 @@ class TgCall(PyTgCalls):
             )
 
             if not media.file_path:
-                try:
-                    await message.edit_text(
-                        _lang["error_no_file"].format(config.SUPPORT_CHAT)
-                    )
-                except Exception:
-                    pass
+                await self._safe_edit_text(
+                    message, _lang["error_no_file"].format(config.SUPPORT_CHAT)
+                )
                 return await self.play_next(chat_id)
 
             ffmpeg_params = (
@@ -233,48 +272,62 @@ class TgCall(PyTgCalls):
                         )
                     else:
                         await message.edit_text(text, reply_markup=keyboard)
+                except (
+                    errors.ChannelInvalid,
+                    errors.PeerIdInvalid,
+                    errors.ChannelPrivate,
+                ):
+                    logger.debug(
+                        f"Ignored invalid/private chat while updating UI in {chat_id}"
+                    )
                 except Exception:
-                    try:
-                        await message.delete()
-                    except Exception:
-                        pass
+                    if message and getattr(message, "id", None):
+                        await self._safe_delete_message(chat_id, message.id)
                     if _thumb:
-                        sent = await app.send_photo(
-                            chat_id=chat_id,
-                            photo=_thumb,
-                            caption=text,
-                            reply_markup=keyboard,
-                        )
+                        try:
+                            sent = await app.send_photo(
+                                chat_id=chat_id,
+                                photo=_thumb,
+                                caption=text,
+                                reply_markup=keyboard,
+                            )
+                        except (
+                            errors.ChannelInvalid,
+                            errors.PeerIdInvalid,
+                            errors.ChannelPrivate,
+                        ):
+                            sent = None
+                        except Exception:
+                            sent = None
                     else:
-                        sent = await app.send_message(
+                        sent = await self._safe_send_message(
                             chat_id=chat_id,
                             text=text,
                             reply_markup=keyboard,
                         )
-                    media.message_id = sent.id
+                    if sent:
+                        media.message_id = sent.id
 
             self.prefetch_tasks[chat_id] = asyncio.create_task(
                 self._prepare_next(chat_id)
             )
+        except (
+            errors.ChannelInvalid,
+            errors.PeerIdInvalid,
+            errors.ChannelPrivate,
+        ) as e:
+            logger.debug(f"Invalid/private chat in play_media for {chat_id}: {e}")
+            await self.stop(chat_id)
         except FileNotFoundError:
-            try:
-                await message.edit_text(
-                    _lang["error_no_file"].format(config.SUPPORT_CHAT)
-                )
-            except Exception:
-                pass
+            await self._safe_edit_text(
+                message, _lang["error_no_file"].format(config.SUPPORT_CHAT)
+            )
             await self.play_next(chat_id)
         except exceptions.NoActiveGroupCall:
             await self.stop(chat_id)
-            try:
-                await message.edit_text(_lang["error_no_call"])
-            except Exception:
-                pass
+            await self._safe_edit_text(message, _lang["error_no_call"])
         except exceptions.NoAudioSourceFound:
-            try:
-                await message.edit_text(_lang["error_no_audio"])
-            except Exception:
-                pass
+            await self._safe_edit_text(message, _lang["error_no_audio"])
             await self.play_next(chat_id)
         except (
             asyncio.TimeoutError,
@@ -286,17 +339,11 @@ class TgCall(PyTgCalls):
             logger.warning(
                 f"Stream/call transient error in {chat_id} [{type(e).__name__}]: {e!r}"
             )
-            try:
-                await message.edit_text(_lang["error_tg_server"])
-            except Exception:
-                pass
+            await self._safe_edit_text(message, _lang["error_tg_server"])
             await self.play_next(chat_id)
         except RTMPStreamingUnsupported:
             await self.stop(chat_id)
-            try:
-                await message.edit_text(_lang["error_rtmp"])
-            except Exception:
-                pass
+            await self._safe_edit_text(message, _lang["error_rtmp"])
         finally:
             await asyncio.sleep(3)
             self.restarting[chat_id] = max(0, self.restarting[chat_id] - 1)
@@ -309,12 +356,11 @@ class TgCall(PyTgCalls):
         if not media:
             return
         if media.message_id:
-            try:
-                await app.delete_messages(chat_id, media.message_id)
-            except Exception:
-                pass
+            await self._safe_delete_message(chat_id, media.message_id)
         _lang = await lang.get_lang(chat_id)
-        msg = await app.send_message(chat_id=chat_id, text=_lang["play_again"])
+        msg = await self._safe_send_message(chat_id=chat_id, text=_lang["play_again"])
+        if not msg:
+            return
         media.message_id = msg.id
         await self.play_media(chat_id, msg, media)
 
@@ -329,10 +375,7 @@ class TgCall(PyTgCalls):
         _lang = await lang.get_lang(chat_id)
         current = queue.get_current(chat_id)
         if current and current.message_id:
-            try:
-                await app.delete_messages(chat_id, current.message_id)
-            except Exception:
-                pass
+            await self._safe_delete_message(chat_id, current.message_id)
 
         media = queue.get_next(chat_id)
         if not media:
@@ -360,11 +403,13 @@ class TgCall(PyTgCalls):
                 if last_track:
                     msg = None
                     if skip_user:
-                        msg = await app.send_message(
+                        msg = await self._safe_send_message(
                             chat_id, _lang["autoplay_skip"].format(skip_user)
                         )
                     else:
-                        msg = await app.send_message(chat_id, _lang["autoplay_next"])
+                        msg = await self._safe_send_message(
+                            chat_id, _lang["autoplay_next"]
+                        )
 
                     media = await yt.get_related(
                         last_track,
@@ -383,33 +428,38 @@ class TgCall(PyTgCalls):
                             if not media.file_path:
                                 await self.stop(chat_id)
                                 if msg:
-                                    try:
-                                        return await msg.edit_text(
-                                            _lang["error_no_file"].format(
-                                                config.SUPPORT_CHAT
-                                            )
-                                        )
-                                    except Exception:
-                                        pass
+                                    return await self._safe_edit_text(
+                                        msg,
+                                        _lang["error_no_file"].format(
+                                            config.SUPPORT_CHAT
+                                        ),
+                                    )
                                 return
 
-                        media.message_id = msg.id
+                        if msg:
+                            media.message_id = msg.id
                         return await self.play_media(chat_id, msg, media)
                     else:
                         await self.stop(chat_id)
                         if msg:
-                            return await msg.edit_text(_lang["queue_finished"])
-                        return await app.send_message(chat_id, _lang["queue_finished"])
+                            return await self._safe_edit_text(
+                                msg, _lang["queue_finished"]
+                            )
+                        return await self._safe_send_message(
+                            chat_id, _lang["queue_finished"]
+                        )
                 else:
                     await self.stop(chat_id)
-                    return await app.send_message(chat_id, _lang["queue_finished"])
+                    return await self._safe_send_message(
+                        chat_id, _lang["queue_finished"]
+                    )
             else:
                 await self.stop(chat_id)
                 if skip_user:
-                    await app.send_message(
+                    await self._safe_send_message(
                         chat_id, _lang["play_skipped"].format(skip_user)
                     )
-                return await app.send_message(chat_id, _lang["queue_finished"])
+                return await self._safe_send_message(chat_id, _lang["queue_finished"])
 
         msg = None
         if media.message_id:
@@ -418,24 +468,28 @@ class TgCall(PyTgCalls):
                 if not msg or not msg.id or msg.empty:
                     msg = None
                 else:
-                    try:
-                        if getattr(media, "user", None) == "Autoplay":
-                            text = (
-                                _lang["autoplay_skip"].format(skip_user)
-                                if skip_user
-                                else _lang["autoplay_next"]
-                            )
-                        else:
-                            text = (
-                                _lang["play_skipped"].format(skip_user)
-                                + "\n\n"
-                                + _lang["play_next"]
-                                if skip_user
-                                else _lang["play_next"]
-                            )
-                        await msg.edit_text(text)
-                    except Exception:
-                        pass
+                    if getattr(media, "user", None) == "Autoplay":
+                        text = (
+                            _lang["autoplay_skip"].format(skip_user)
+                            if skip_user
+                            else _lang["autoplay_next"]
+                        )
+                    else:
+                        text = (
+                            _lang["play_skipped"].format(skip_user)
+                            + "\n\n"
+                            + _lang["play_next"]
+                            if skip_user
+                            else _lang["play_next"]
+                        )
+                    await self._safe_edit_text(msg, text)
+            except (
+                errors.ChannelInvalid,
+                errors.PeerIdInvalid,
+                errors.ChannelPrivate,
+            ):
+                await self.stop(chat_id)
+                return
             except Exception:
                 msg = None
 
@@ -454,21 +508,19 @@ class TgCall(PyTgCalls):
                     if skip_user
                     else _lang["play_next"]
                 )
-            msg = await app.send_message(chat_id=chat_id, text=text)
+            msg = await self._safe_send_message(chat_id=chat_id, text=text)
 
         if not media.file_path:
             media.file_path = await yt.download(media.id, video=media.video)
             if not media.file_path:
                 if msg:
-                    try:
-                        await msg.edit_text(
-                            _lang["error_no_file"].format(config.SUPPORT_CHAT)
-                        )
-                    except Exception:
-                        pass
+                    await self._safe_edit_text(
+                        msg, _lang["error_no_file"].format(config.SUPPORT_CHAT)
+                    )
                 return await self.play_next(chat_id)
 
-        media.message_id = msg.id
+        if msg:
+            media.message_id = msg.id
         await self.play_media(chat_id, msg, media)
 
     async def ping(self) -> float:
@@ -479,6 +531,8 @@ class TgCall(PyTgCalls):
         await asyncio.sleep(delay)
         try:
             await message.delete()
+        except (errors.ChannelInvalid, errors.PeerIdInvalid, errors.ChannelPrivate):
+            pass
         except Exception:
             pass
 
@@ -501,11 +555,9 @@ class TgCall(PyTgCalls):
                 else:
                     return
 
-                try:
-                    sent = await app.send_message(update.chat_id, text)
+                sent = await self._safe_send_message(update.chat_id, text)
+                if sent:
                     asyncio.create_task(self._delete_msg(sent))
-                except Exception:
-                    pass
 
             elif isinstance(update, types.StreamEnded):
                 if update.stream_type == types.StreamEnded.Type.AUDIO:
