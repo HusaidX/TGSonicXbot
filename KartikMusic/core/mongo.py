@@ -1,12 +1,5 @@
-#
-# Copyright (C) 2025-present by TheAloneTeam@Github, < https://github.com/TheAloneTeam >.
-#
-# This file is part of < https://github.com/TheAloneTeam/KartikMusic > project,
-# and is released under the "MIT License".
-# Please see < https://github.com/TheAloneTeam/KartikMusic/blob/master/LICENSE >
-#
 # All rights reserved.
-#
+
 
 from random import randint
 from time import time
@@ -163,12 +156,14 @@ class MongoDB:
     # BLACKLIST METHODS
     async def add_blacklist(self, chat_id: int) -> None:
         if str(chat_id).startswith("-"):
-            self.blacklisted.append(chat_id)
-            return await self.cache.update_one(
+            if chat_id not in self.blacklisted:
+                self.blacklisted.append(chat_id)
+            await self.cache.update_one(
                 {"_id": "bl_chats"},
                 {"$addToSet": {"chat_ids": chat_id}},
                 upsert=True,
             )
+            return
         await self.cache.update_one(
             {"_id": "bl_users"},
             {"$addToSet": {"user_ids": chat_id}},
@@ -177,11 +172,13 @@ class MongoDB:
 
     async def del_blacklist(self, chat_id: int) -> None:
         if str(chat_id).startswith("-"):
-            self.blacklisted.remove(chat_id)
-            return await self.cache.update_one(
+            if chat_id in self.blacklisted:
+                self.blacklisted.remove(chat_id)
+            await self.cache.update_one(
                 {"_id": "bl_chats"},
                 {"$pull": {"chat_ids": chat_id}},
             )
+            return
         await self.cache.update_one(
             {"_id": "bl_users"},
             {"$pull": {"user_ids": chat_id}},
@@ -203,12 +200,17 @@ class MongoDB:
     async def add_chat(self, chat_id: int) -> None:
         if not await self.is_chat(chat_id):
             self.chats.append(chat_id)
-            await self.chatsdb.insert_one({"_id": chat_id})
+            await self.chatsdb.update_one(
+                {"_id": chat_id}, {"$setOnInsert": {"_id": chat_id}}, upsert=True
+            )
 
     async def rm_chat(self, chat_id: int) -> None:
-        if await self.is_chat(chat_id):
+        while chat_id in self.chats:
             self.chats.remove(chat_id)
-            await self.chatsdb.delete_one({"_id": chat_id})
+        await self.chatsdb.delete_one({"_id": chat_id})
+
+    async def remove_chat(self, chat_id: int) -> None:
+        await self.rm_chat(chat_id)
 
     async def get_chats(self) -> list:
         if not self.chats:
@@ -228,7 +230,7 @@ class MongoDB:
             if chat_id not in self.cmd_delete:
                 self.cmd_delete.append(chat_id)
         else:
-            if chat_id in self.cmd_delete:
+            while chat_id in self.cmd_delete:
                 self.cmd_delete.remove(chat_id)
         await self.chatsdb.update_one(
             {"_id": chat_id},
@@ -282,7 +284,7 @@ class MongoDB:
             if chat_id not in self.thumb_mode:
                 self.thumb_mode.append(chat_id)
         else:
-            if chat_id in self.thumb_mode:
+            while chat_id in self.thumb_mode:
                 self.thumb_mode.remove(chat_id)
         await self.chatsdb.update_one(
             {"_id": chat_id},
@@ -303,7 +305,7 @@ class MongoDB:
             if chat_id not in self.autoplay:
                 self.autoplay.append(chat_id)
         else:
-            if chat_id in self.autoplay:
+            while chat_id in self.autoplay:
                 self.autoplay.remove(chat_id)
         await self.chatsdb.update_one(
             {"_id": chat_id},
@@ -335,9 +337,10 @@ class MongoDB:
         return chat_id in self.admin_play
 
     async def set_play_mode(self, chat_id: int, remove: bool = False) -> None:
-        if remove and chat_id in self.admin_play:
-            self.admin_play.remove(chat_id)
-        else:
+        if remove:
+            while chat_id in self.admin_play:
+                self.admin_play.remove(chat_id)
+        elif chat_id not in self.admin_play:
             self.admin_play.append(chat_id)
         await self.chatsdb.update_one(
             {"_id": chat_id},
@@ -367,12 +370,17 @@ class MongoDB:
     async def add_user(self, user_id: int) -> None:
         if not await self.is_user(user_id):
             self.users.append(user_id)
-            await self.usersdb.insert_one({"_id": user_id})
+            await self.usersdb.update_one(
+                {"_id": user_id}, {"$setOnInsert": {"_id": user_id}}, upsert=True
+            )
 
     async def rm_user(self, user_id: int) -> None:
-        if await self.is_user(user_id):
+        while user_id in self.users:
             self.users.remove(user_id)
-            await self.usersdb.delete_one({"_id": user_id})
+        await self.usersdb.delete_one({"_id": user_id})
+
+    async def remove_user(self, user_id: int) -> None:
+        await self.rm_user(user_id)
 
     async def get_users(self) -> list:
         if not self.users:
