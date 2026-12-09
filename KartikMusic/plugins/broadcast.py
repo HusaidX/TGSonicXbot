@@ -1,21 +1,24 @@
-#
-# Copyright (C) 2025-present by TheAloneTeam@Github, < https://github.com/TheAloneTeam >.
-#
-# This file is part of < https://github.com/TheAloneTeam/KartikMusic > project,
-# and is released under the "MIT License".
-# Please see < https://github.com/TheAloneTeam/KartikMusic/blob/master/LICENSE >
-#
 # All rights reserved.
-#
+
 
 import asyncio
 import os
 
 from pyrogram import errors, filters, types
 
-from KartikMusic import app, db, lang
+from KartikMusic import app, db, lang, logger
 
 broadcasting = asyncio.Lock()
+
+
+async def _cleanup_stale_chat(chat_id: int, is_group: bool) -> None:
+    try:
+        if is_group and hasattr(db, "remove_chat"):
+            await db.remove_chat(chat_id)
+        elif not is_group and hasattr(db, "remove_user"):
+            await db.remove_user(chat_id)
+    except Exception:
+        pass
 
 
 @app.on_message(filters.command(["broadcast"]) & app.sudoers)
@@ -39,39 +42,66 @@ async def _broadcast(_, message: types.Message):
         users = set(await db.get_users())
 
     chats = list(groups | users)
-    failed = None
+    failed_lines: list[str] = []
 
     async with broadcasting:
         for chat in chats:
-            try:
-                (
-                    await msg.copy(chat, reply_markup=msg.reply_markup)
-                    if copy
-                    else await msg.forward(chat)
-                )
-                if chat in groups:
-                    count += 1
-                else:
-                    ucount += 1
-                await asyncio.sleep(0.2)
-            except errors.FloodWait as fw:
-                await asyncio.sleep(fw.value + 10)
-            except Exception as ex:
-                if not failed:
-                    failed = open("errors.txt", "w")
-                failed.write(f"{chat} - {ex}\n")
-                continue
+            is_group = chat in groups
+            delivered = False
+
+            for attempt in range(2):
+                try:
+                    if copy:
+                        await msg.copy(chat, reply_markup=msg.reply_markup)
+                    else:
+                        await msg.forward(chat)
+
+                    if is_group:
+                        count += 1
+                    else:
+                        ucount += 1
+                    delivered = True
+                    break
+                except errors.FloodWait as fw:
+                    await asyncio.sleep(fw.value + 5)
+                except (
+                    errors.ChannelInvalid,
+                    errors.PeerIdInvalid,
+                    errors.ChannelPrivate,
+                    errors.ChatWriteForbidden,
+                    errors.UserIsBlocked,
+                    errors.InputUserDeactivated,
+                ) as perm_err:
+                    await _cleanup_stale_chat(chat, is_group)
+                    failed_lines.append(f"{chat} - {type(perm_err).__name__}: {perm_err}")
+                    break
+                except Exception as ex:
+                    if attempt == 0:
+                        await asyncio.sleep(1.5)
+                        continue
+                    logger.debug(f"Broadcast failed for {chat}: {ex}")
+                    failed_lines.append(f"{chat} - {type(ex).__name__}: {ex}")
+                    break
+
+            if delivered:
+                await asyncio.sleep(0.25)
 
     text = message.lang["gcast_end"].format(count, ucount)
-    if failed:
-        failed.close()
-        await message.reply_document(
-            document="errors.txt",
-            caption=text,
-        )
+    error_file = "errors.txt"
+
+    if failed_lines:
         try:
-            os.remove("errors.txt")
-        except Exception:
-            pass
+            with open(error_file, "w", encoding="utf-8") as f:
+                f.write("\n".join(failed_lines) + "\n")
+            await message.reply_document(
+                document=error_file,
+                caption=text,
+            )
+        finally:
+            if os.path.exists(error_file):
+                try:
+                    os.remove(error_file)
+                except Exception:
+                    pass
 
     await sent.edit_text(text)
