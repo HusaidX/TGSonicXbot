@@ -99,7 +99,7 @@ class TgCall(PyTgCalls):
 
                 remaining = media.duration_sec - played_sec
 
-                if remaining <= 15:
+                if remaining <= 20:
                     next_media = queue.get_next(chat_id, check=True)
                     if not next_media and await db.get_autoplay(chat_id):
                         target_track = None
@@ -177,9 +177,25 @@ class TgCall(PyTgCalls):
         client: PyTgCalls,
         chat_id: int,
         stream: types.MediaStream,
-        timeout: float = 25.0,
+        timeout: float = 30.0,
     ) -> None:
         await asyncio.wait_for(client.play(chat_id, stream), timeout=timeout)
+
+    def _build_ffmpeg_params(self, media_path: str, video: bool, seek_time: int) -> str:
+        parts = ["-re"]
+        if isinstance(media_path, str) and media_path.startswith(("http://", "https://")):
+            parts.extend(
+                [
+                    "-reconnect 1",
+                    "-reconnect_streamed 1",
+                    "-reconnect_delay_max 5",
+                ]
+            )
+        if seek_time > 1:
+            parts.append(f"-ss {seek_time}")
+        if not video:
+            parts.append("-vn")
+        return " ".join(parts)
 
     async def play_media(
         self,
@@ -194,19 +210,10 @@ class TgCall(PyTgCalls):
         self.restarting[chat_id] += 1
         try:
             if await db.get_call(chat_id):
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.3)
             client = await db.get_assistant(chat_id)
             _lang = await lang.get_lang(chat_id)
             _thumb_mode = await db.get_thumb_mode(chat_id)
-            _thumb = (
-                (
-                    await thumb.generate(media)
-                    if isinstance(media, Track)
-                    else config.DEFAULT_THUMB
-                )
-                if config.THUMB_GEN and _thumb_mode
-                else None
-            )
 
             if not media.file_path:
                 await self._safe_edit_text(
@@ -214,11 +221,9 @@ class TgCall(PyTgCalls):
                 )
                 return await self.play_next(chat_id)
 
-            ffmpeg_params = (
-                "-re "
-                + (f"-ss {seek_time} " if seek_time > 1 else "")
-                + ("-vn" if not media.video else "")
-            ).strip()
+            ffmpeg_params = self._build_ffmpeg_params(
+                media.file_path, bool(media.video), seek_time
+            )
 
             stream = types.MediaStream(
                 media_path=media.file_path,
@@ -230,11 +235,11 @@ class TgCall(PyTgCalls):
                     if media.video
                     else types.MediaStream.Flags.IGNORE
                 ),
-                ffmpeg_parameters=ffmpeg_params or None,
+                ffmpeg_parameters=ffmpeg_params,
             )
 
             try:
-                await self._play_with_timeout(client, chat_id, stream, timeout=25.0)
+                await self._play_with_timeout(client, chat_id, stream, timeout=30.0)
             except (
                 asyncio.TimeoutError,
                 TimeoutError,
@@ -245,8 +250,27 @@ class TgCall(PyTgCalls):
                 logger.warning(
                     f"Retrying client.play in {chat_id} after {type(first_err).__name__}: {first_err!r}"
                 )
-                await asyncio.sleep(2.0)
-                await self._play_with_timeout(client, chat_id, stream, timeout=30.0)
+                # Refresh direct stream URL on retry for long/expiring streams
+                if isinstance(media, Track) and media.id:
+                    refreshed = await yt.download(media.id, video=media.video)
+                    if refreshed:
+                        media.file_path = refreshed
+                        stream = types.MediaStream(
+                            media_path=media.file_path,
+                            audio_parameters=types.AudioQuality.HIGH,
+                            video_parameters=types.VideoQuality.HD_720p,
+                            audio_flags=types.MediaStream.Flags.REQUIRED,
+                            video_flags=(
+                                types.MediaStream.Flags.AUTO_DETECT
+                                if media.video
+                                else types.MediaStream.Flags.IGNORE
+                            ),
+                            ffmpeg_parameters=self._build_ffmpeg_params(
+                                media.file_path, bool(media.video), seek_time
+                            ),
+                        )
+                await asyncio.sleep(1.5)
+                await self._play_with_timeout(client, chat_id, stream, timeout=35.0)
 
             media.played_at = time.time()
             if seek_time:
@@ -261,6 +285,15 @@ class TgCall(PyTgCalls):
                     media.user,
                 )
                 keyboard = buttons.controls(chat_id, lang=_lang)
+                _thumb = (
+                    (
+                        await thumb.generate(media)
+                        if isinstance(media, Track)
+                        else config.DEFAULT_THUMB
+                    )
+                    if config.THUMB_GEN and _thumb_mode
+                    else None
+                )
                 try:
                     if _thumb:
                         await message.edit_media(
@@ -345,7 +378,7 @@ class TgCall(PyTgCalls):
             await self.stop(chat_id)
             await self._safe_edit_text(message, _lang["error_rtmp"])
         finally:
-            await asyncio.sleep(3)
+            await asyncio.sleep(2)
             self.restarting[chat_id] = max(0, self.restarting[chat_id] - 1)
 
     async def replay(self, chat_id: int) -> None:
@@ -560,7 +593,10 @@ class TgCall(PyTgCalls):
                     asyncio.create_task(self._delete_msg(sent))
 
             elif isinstance(update, types.StreamEnded):
-                if update.stream_type == types.StreamEnded.Type.AUDIO:
+                if update.stream_type in (
+                    types.StreamEnded.Type.AUDIO,
+                    types.StreamEnded.Type.VIDEO,
+                ):
                     if self.restarting.get(update.chat_id):
                         return
                     await self.play_next(update.chat_id)
