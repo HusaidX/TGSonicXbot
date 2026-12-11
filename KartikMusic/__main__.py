@@ -39,6 +39,14 @@ async def start_web_server():
     logger.info(f"Web server started on port {port}.")
 
 
+async def run_startup_sync_if_available():
+    sync_fn = getattr(db, "sync_all_groups", None)
+    if callable(sync_fn):
+        with suppress(Exception):
+            await sync_fn()
+            logger.info("Initial group sync completed.")
+
+
 async def main():
     await start_web_server()
     await db.connect()
@@ -59,12 +67,14 @@ async def main():
     app.bl_users.update(await db.get_blacklisted())
     logger.info(f"Loaded {len(app.sudoers)} sudo users.")
 
+    await run_startup_sync_if_available()
+
     await idle()
-    asyncio.create_task(stop())
+    await stop()
 
 
 if __name__ == "__main__":
     try:
-        asyncio.get_event_loop().run_until_complete(main())
+        asyncio.run(main())
     except KeyboardInterrupt:
         pass
