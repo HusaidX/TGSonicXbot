@@ -1,12 +1,13 @@
 # All rights reserved.
 
-
 from random import randint
 from time import time
 
 from pymongo import AsyncMongoClient
 
 from KartikMusic import config, logger, userbot
+
+VALID_FEEDS = ("Religious", "Normal", "VIP")
 
 
 class MongoDB:
@@ -24,6 +25,7 @@ class MongoDB:
         self.cmd_delete = []
         self.thumb_mode = []
         self.autoplay = []
+        self.group_feed = {}
         self.vclogger = {}
         self.loop = {}
         self.notified = []
@@ -91,6 +93,24 @@ class MongoDB:
 
     async def set_loop(self, chat_id: int, count: int) -> None:
         self.loop[chat_id] = count
+
+    # FEED METHODS (Group-only state, no user info stored)
+    async def set_group_feed(self, chat_id: int, feed_type: str) -> str:
+        normalized = feed_type if feed_type in VALID_FEEDS else "Normal"
+        self.group_feed[chat_id] = normalized
+        await self.chatsdb.update_one(
+            {"_id": chat_id},
+            {"$set": {"feed": normalized}},
+            upsert=True,
+        )
+        return normalized
+
+    async def get_group_feed(self, chat_id: int) -> str:
+        if chat_id not in self.group_feed:
+            doc = await self.chatsdb.find_one({"_id": chat_id})
+            feed = doc.get("feed") if doc else None
+            self.group_feed[chat_id] = feed if feed in VALID_FEEDS else "Normal"
+        return self.group_feed[chat_id]
 
     # AUTH METHODS
     async def _get_auth(self, chat_id: int) -> set[int]:
