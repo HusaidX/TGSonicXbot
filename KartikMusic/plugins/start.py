@@ -6,43 +6,7 @@ from pyrogram import enums, filters, types
 
 from KartikMusic import app, config, db, lang
 from KartikMusic.helpers import buttons, utils
-
-FEED_OPTIONS = ("Religious", "Normal", "VIP")
-
-
-async def _set_feed_safe(chat_id: int, feed_type: str) -> None:
-    setter = getattr(db, "set_group_feed", None)
-    if callable(setter):
-        await setter(chat_id, feed_type)
-
-
-async def _get_feed_safe(chat_id: int) -> str:
-    getter = getattr(db, "get_group_feed", None)
-    if callable(getter):
-        feed = await getter(chat_id)
-        if feed in FEED_OPTIONS:
-            return feed
-    return "Normal"
-
-
-def _feed_keyboard(chat_id: int) -> types.InlineKeyboardMarkup:
-    return types.InlineKeyboardMarkup(
-        [
-            [
-                types.InlineKeyboardButton(
-                    "🕌 Religious", callback_data=f"feedset:{chat_id}:Religious"
-                ),
-                types.InlineKeyboardButton(
-                    "🎵 Normal", callback_data=f"feedset:{chat_id}:Normal"
-                ),
-            ],
-            [
-                types.InlineKeyboardButton(
-                    "👑 VIP", callback_data=f"feedset:{chat_id}:VIP"
-                ),
-            ],
-        ]
-    )
+from KartikMusic.plugins.bot.feed import _get_feed_safe, _feed_keyboard, send_dm_feed_prompt
 
 
 @app.on_message(filters.command(["help"]) & filters.private & ~app.bl_users)
@@ -120,36 +84,6 @@ async def start(client: app.__class__, message: types.Message):
         await db.add_chat(message.chat.id)
 
 
-@app.on_callback_query(filters.regex(r"^feedset:(-?\d+):(Religious|Normal|VIP)$"))
-async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
-    _, raw_chat_id, feed_choice = query.data.split(":", 2)
-    target_chat_id = int(raw_chat_id)
-
-    try:
-        member = await client.get_chat_member(target_chat_id, query.from_user.id)
-        if member.status not in (
-            enums.ChatMemberStatus.ADMINISTRATOR,
-            enums.ChatMemberStatus.OWNER,
-        ):
-            return await query.answer(
-                "Sirf group ke Admins feed badal sakte hain.", show_alert=True
-            )
-    except Exception:
-        return await query.answer("Group verify nahi ho paya.", show_alert=True)
-
-    await _set_feed_safe(target_chat_id, feed_choice)
-    await query.message.edit_text(
-        f"✅ Group ke liye **{feed_choice}** feed set kar di gayi hai!"
-    )
-    try:
-        await client.send_message(
-            target_chat_id,
-            f"📢 Admin ne is group ki feed **{feed_choice}** par set kar di hai.",
-        )
-    except Exception:
-        pass
-
-
 @app.on_message(
     filters.command(["playmode", "settings"]) & filters.group & ~app.bl_users
 )
@@ -181,29 +115,14 @@ async def _new_member(client: app.__class__, message: types.Message):
     if message.chat.type != enums.ChatType.SUPERGROUP:
         return await message.chat.leave()
 
-    await asyncio.sleep(3)
+    await asyncio.sleep(2)
     for member in message.new_chat_members:
         if member.id == app.id:
             if not await db.is_chat(message.chat.id):
                 await utils.send_log(message, True)
                 await db.add_chat(message.chat.id)
 
-            bot_username = client.username or (await client.get_me()).username
-            if bot_username:
-                prompt_btn = types.InlineKeyboardMarkup(
-                    [
-                        [
-                            types.InlineKeyboardButton(
-                                "⚙️ Personal Chat mein Feed Chunein",
-                                url=f"https://t.me/{bot_username}?start=feed_{message.chat.id}",
-                            )
-                        ]
-                    ]
-                )
-                try:
-                    await message.reply_text(
-                        "Shukriya mujhe add karne ke liye! Kripya personal chat mein jaakar group ke liye **Feed** (`Religious`, `Normal`, `VIP`) chunein:",
-                        reply_markup=prompt_btn,
-                    )
-                except Exception:
-                    pass
+            try:
+                await send_dm_feed_prompt(client, message)
+            except Exception:
+                pass
