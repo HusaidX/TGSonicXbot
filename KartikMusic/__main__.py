@@ -37,6 +37,7 @@ async def start_web_server():
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
     logger.info(f"Web server started on port {port}.")
+    return runner
 
 
 async def run_startup_sync_if_available():
@@ -48,29 +49,37 @@ async def run_startup_sync_if_available():
 
 
 async def main():
-    await start_web_server()
-    await db.connect()
-    await thumb.start()
-    await app.boot()
-    await userbot.boot()
-    await Kartik.boot()
+    runner = None
+    try:
+        runner = await start_web_server()
+        await db.connect()
+        await thumb.start()
+        await app.boot()
+        await userbot.boot()
+        await Kartik.boot()
 
-    for module in all_modules:
-        importlib.import_module(f"KartikMusic.plugins.{module}")
-    logger.info(f"Loaded {len(all_modules)} modules.")
+        for module in all_modules:
+            importlib.import_module(f"KartikMusic.plugins.{module}")
+        logger.info(f"Loaded {len(all_modules)} modules.")
 
-    if config.COOKIES_URL:
-        await yt.save_cookies(config.COOKIES_URL)
+        if config.COOKIES_URL:
+            await yt.save_cookies(config.COOKIES_URL)
 
-    sudoers = await db.get_sudoers()
-    app.sudoers.update(sudoers)
-    app.bl_users.update(await db.get_blacklisted())
-    logger.info(f"Loaded {len(app.sudoers)} sudo users.")
+        sudoers = await db.get_sudoers()
+        app.sudoers.update(sudoers)
+        app.bl_users.update(await db.get_blacklisted())
+        logger.info(f"Loaded {len(app.sudoers)} sudo users.")
 
-    await run_startup_sync_if_available()
-
-    await idle()
-    await stop()
+        await run_startup_sync_if_available()
+        await idle()
+    finally:
+        with suppress(Exception):
+            await stop()
+        with suppress(Exception):
+            await db.close()
+        if runner:
+            with suppress(Exception):
+                await runner.cleanup()
 
 
 if __name__ == "__main__":
