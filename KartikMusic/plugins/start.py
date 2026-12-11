@@ -1,12 +1,4 @@
-#
-# Copyright (C) 2025-present by TheAloneTeam@Github, < https://github.com/TheAloneTeam >.
-#
-# This file is part of < https://github.com/TheAloneTeam/KartikMusic > project,
-# and is released under the "MIT License".
-# Please see < https://github.com/TheAloneTeam/KartikMusic/blob/master/LICENSE >
-#
 # All rights reserved.
-#
 
 import asyncio
 
@@ -14,6 +6,43 @@ from pyrogram import enums, filters, types
 
 from KartikMusic import app, config, db, lang
 from KartikMusic.helpers import buttons, utils
+
+FEED_OPTIONS = ("Religious", "Normal", "VIP")
+
+
+async def _set_feed_safe(chat_id: int, feed_type: str) -> None:
+    setter = getattr(db, "set_group_feed", None)
+    if callable(setter):
+        await setter(chat_id, feed_type)
+
+
+async def _get_feed_safe(chat_id: int) -> str:
+    getter = getattr(db, "get_group_feed", None)
+    if callable(getter):
+        feed = await getter(chat_id)
+        if feed in FEED_OPTIONS:
+            return feed
+    return "Normal"
+
+
+def _feed_keyboard(chat_id: int) -> types.InlineKeyboardMarkup:
+    return types.InlineKeyboardMarkup(
+        [
+            [
+                types.InlineKeyboardButton(
+                    "🕌 Religious", callback_data=f"feedset:{chat_id}:Religious"
+                ),
+                types.InlineKeyboardButton(
+                    "🎵 Normal", callback_data=f"feedset:{chat_id}:Normal"
+                ),
+            ],
+            [
+                types.InlineKeyboardButton(
+                    "👑 VIP", callback_data=f"feedset:{chat_id}:VIP"
+                ),
+            ],
+        ]
+    )
 
 
 @app.on_message(filters.command(["help"]) & filters.private & ~app.bl_users)
@@ -28,9 +57,39 @@ async def _help(_, m: types.Message):
 
 @app.on_message(filters.command(["start"]))
 @lang.language()
-async def start(_, message: types.Message):
+async def start(client: app.__class__, message: types.Message):
     if message.from_user.id in app.bl_users and message.from_user.id not in db.notified:
         return await message.reply_text(message.lang["bl_user_notify"])
+
+    if (
+        message.chat.type == enums.ChatType.PRIVATE
+        and len(message.command) > 1
+        and message.command[1].startswith("feed_")
+    ):
+        try:
+            target_chat_id = int(message.command[1].split("_", 1)[1])
+        except ValueError:
+            return await message.reply_text("Invalid group link.")
+
+        try:
+            member = await client.get_chat_member(target_chat_id, message.from_user.id)
+            if member.status not in (
+                enums.ChatMemberStatus.ADMINISTRATOR,
+                enums.ChatMemberStatus.OWNER,
+            ):
+                return await message.reply_text(
+                    "Sirf group ke Admins hi feed select kar sakte hain."
+                )
+        except Exception:
+            return await message.reply_text(
+                "Group verify nahi ho paya. Ensure karein ki bot group mein maujood hai."
+            )
+
+        current_feed = await _get_feed_safe(target_chat_id)
+        return await message.reply_text(
+            f"Group ke liye **Content Feed** chunein (Current: **{current_feed}**):",
+            reply_markup=_feed_keyboard(target_chat_id),
+        )
 
     if len(message.command) > 1 and message.command[1] == "help":
         return await _help(_, message)
@@ -61,6 +120,36 @@ async def start(_, message: types.Message):
         await db.add_chat(message.chat.id)
 
 
+@app.on_callback_query(filters.regex(r"^feedset:(-?\d+):(Religious|Normal|VIP)$"))
+async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
+    _, raw_chat_id, feed_choice = query.data.split(":", 2)
+    target_chat_id = int(raw_chat_id)
+
+    try:
+        member = await client.get_chat_member(target_chat_id, query.from_user.id)
+        if member.status not in (
+            enums.ChatMemberStatus.ADMINISTRATOR,
+            enums.ChatMemberStatus.OWNER,
+        ):
+            return await query.answer(
+                "Sirf group ke Admins feed badal sakte hain.", show_alert=True
+            )
+    except Exception:
+        return await query.answer("Group verify nahi ho paya.", show_alert=True)
+
+    await _set_feed_safe(target_chat_id, feed_choice)
+    await query.message.edit_text(
+        f"✅ Group ke liye **{feed_choice}** feed set kar di gayi hai!"
+    )
+    try:
+        await client.send_message(
+            target_chat_id,
+            f"📢 Admin ne is group ki feed **{feed_choice}** par set kar di hai.",
+        )
+    except Exception:
+        pass
+
+
 @app.on_message(
     filters.command(["playmode", "settings"]) & filters.group & ~app.bl_users
 )
@@ -88,14 +177,33 @@ async def settings(_, message: types.Message):
 
 @app.on_message(filters.new_chat_members, group=7)
 @lang.language()
-async def _new_member(_, message: types.Message):
+async def _new_member(client: app.__class__, message: types.Message):
     if message.chat.type != enums.ChatType.SUPERGROUP:
         return await message.chat.leave()
 
     await asyncio.sleep(3)
     for member in message.new_chat_members:
         if member.id == app.id:
-            if await db.is_chat(message.chat.id):
-                return
-            await utils.send_log(message, True)
-            await db.add_chat(message.chat.id)
+            if not await db.is_chat(message.chat.id):
+                await utils.send_log(message, True)
+                await db.add_chat(message.chat.id)
+
+            bot_username = client.username or (await client.get_me()).username
+            if bot_username:
+                prompt_btn = types.InlineKeyboardMarkup(
+                    [
+                        [
+                            types.InlineKeyboardButton(
+                                "⚙️ Personal Chat mein Feed Chunein",
+                                url=f"https://t.me/{bot_username}?start=feed_{message.chat.id}",
+                            )
+                        ]
+                    ]
+                )
+                try:
+                    await message.reply_text(
+                        "Shukriya mujhe add karne ke liye! Kripya personal chat mein jaakar group ke liye **Feed** (`Religious`, `Normal`, `VIP`) chunein:",
+                        reply_markup=prompt_btn,
+                    )
+                except Exception:
+                    pass
