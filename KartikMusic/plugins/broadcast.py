@@ -1,14 +1,22 @@
 # All rights reserved.
 
-
 import asyncio
 import os
 
-from pyrogram import errors, filters, types
+from pyrogram import enums, errors, filters, types
 
-from KartikMusic import app, db, lang, logger
+from KartikMusic import app, config, db, lang, logger
 
 broadcasting = asyncio.Lock()
+syncing = asyncio.Lock()
+
+
+def _get_logs_chat_id() -> int | None:
+    for attr in ("LOGGER_ID", "LOG_GROUP_ID", "LOGS_GROUP_ID"):
+        val = getattr(config, attr, None)
+        if isinstance(val, int) and val != 0:
+            return val
+    return None
 
 
 async def _cleanup_stale_chat(chat_id: int, is_group: bool) -> None:
@@ -21,13 +29,79 @@ async def _cleanup_stale_chat(chat_id: int, is_group: bool) -> None:
         pass
 
 
+async def _run_group_sync() -> tuple[int, int]:
+    groups = list(set(await db.get_chats()))
+    active_count = 0
+    removed_count = 0
+
+    for chat_id in groups:
+        for attempt in range(2):
+            try:
+                await app.send_chat_action(chat_id, enums.ChatAction.TYPING)
+                active_count += 1
+                await asyncio.sleep(0.25)
+                break
+            except errors.FloodWait as fw:
+                await asyncio.sleep(fw.value + 3)
+            except (
+                errors.ChannelInvalid,
+                errors.PeerIdInvalid,
+                errors.ChannelPrivate,
+                errors.ChatWriteForbidden,
+            ):
+                await _cleanup_stale_chat(chat_id, is_group=True)
+                removed_count += 1
+                break
+            except Exception:
+                if attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+                removed_count += 1
+                break
+
+    return active_count, removed_count
+
+
+@app.on_message(filters.command(["sync"]) & app.sudoers)
+async def _sync_groups(_, message: types.Message):
+    logs_id = _get_logs_chat_id()
+    if logs_id and message.chat.id != logs_id:
+        return await message.reply_text(
+            "Ye command sirf designated Logs Group mein hi kaam karegi."
+        )
+
+    if syncing.locked() or broadcasting.locked():
+        return await message.reply_text(
+            "⏳ Abhi sync ya broadcast process chal raha hai, thoda intezar karein."
+        )
+
+    status = await message.reply_text(
+        "🔄 Sabhi groups ko ping aur sync kiya ja raha hai..."
+    )
+    async with syncing:
+        active_count, removed_count = await _run_group_sync()
+
+    await status.edit_text(
+        f"✅ **Group Sync Complete!**\n"
+        f"• Active & Refreshed Groups: `{active_count}`\n"
+        f"• Inactive/Removed Cleaned: `{removed_count}`\n\n"
+        f"Ab aap `/broadcast` chala sakte hain."
+    )
+
+
 @app.on_message(filters.command(["broadcast"]) & app.sudoers)
 @lang.language()
 async def _broadcast(_, message: types.Message):
+    logs_id = _get_logs_chat_id()
+    if logs_id and message.chat.id != logs_id:
+        return await message.reply_text(
+            "Broadcast sirf Logs Group se hi bheja ja sakta hai."
+        )
+
     if not message.reply_to_message:
         return await message.reply_text(message.lang["gcast_usage"])
 
-    if broadcasting.locked():
+    if broadcasting.locked() or syncing.locked():
         return await message.reply_text(message.lang["gcast_active"])
 
     msg = message.reply_to_message
