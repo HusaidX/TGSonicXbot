@@ -1,7 +1,7 @@
 # All rights reserved.
 
-
 import asyncio
+import random
 import time
 from collections import defaultdict
 
@@ -19,12 +19,60 @@ from pytgcalls.pytgcalls_session import PyTgCallsSession
 from KartikMusic import app, config, db, lang, logger, queue, thumb, userbot, yt
 from KartikMusic.helpers import Media, Track, buttons
 
+FEED_QUERIES = {
+    "Religious": [
+        "Naat sharif",
+        "Islamic bayan",
+        "Bhajan",
+        "Gurbani",
+        "Gospel worship music",
+    ],
+    "Normal": [
+        "Trending Bollywood songs",
+        "Latest Lofi beats",
+        "Top English hits",
+    ],
+    "VIP": [
+        "Exclusive club mix",
+        "VIP bass boosted music",
+        "Premium instrumental tracks",
+    ],
+}
+
 
 class TgCall(PyTgCalls):
     def __init__(self):
         self.clients = []
         self.restarting = defaultdict(int)
         self.prefetch_tasks = {}
+
+    async def _get_feed_type(self, chat_id: int) -> str:
+        getter = getattr(db, "get_group_feed", None)
+        if callable(getter):
+            try:
+                feed = await getter(chat_id)
+                if feed in FEED_QUERIES:
+                    return feed
+            except Exception:
+                pass
+        return "Normal"
+
+    async def _pick_feed_media(
+        self, chat_id: int, video: bool = False
+    ) -> Media | Track | None:
+        feed_type = await self._get_feed_type(chat_id)
+        topics = FEED_QUERIES.get(feed_type, FEED_QUERIES["Normal"])
+        query = random.choice(topics)
+        try:
+            return await yt.get_related(
+                query,
+                chat_id=chat_id,
+                video=video,
+                max_duration=config.DURATION_LIMIT,
+            )
+        except Exception as e:
+            logger.debug(f"Feed autoplay lookup failed in {chat_id} [{feed_type}]: {e}")
+            return None
 
     async def pause(self, chat_id: int) -> bool:
         client = await db.get_assistant(chat_id)
@@ -128,8 +176,14 @@ class TgCall(PyTgCalls):
                                 video=getattr(media, "video", False),
                                 max_duration=config.DURATION_LIMIT,
                             )
-                            if next_media:
-                                queue.add(chat_id, next_media)
+
+                        if not next_media:
+                            next_media = await self._pick_feed_media(
+                                chat_id, video=getattr(media, "video", False)
+                            )
+
+                        if next_media:
+                            queue.add(chat_id, next_media)
 
                     if next_media and not next_media.file_path:
                         next_media.file_path = await yt.download(
@@ -250,7 +304,6 @@ class TgCall(PyTgCalls):
                 logger.warning(
                     f"Retrying client.play in {chat_id} after {type(first_err).__name__}: {first_err!r}"
                 )
-                # Refresh direct stream URL on retry for long/expiring streams
                 if isinstance(media, Track) and media.id:
                     refreshed = await yt.download(media.id, video=media.video)
                     if refreshed:
@@ -413,6 +466,7 @@ class TgCall(PyTgCalls):
         media = queue.get_next(chat_id)
         if not media:
             if await db.get_autoplay(chat_id):
+                is_video = getattr(current, "video", False) if current else False
                 last_track = ""
                 if current:
                     if isinstance(current, Track):
@@ -433,56 +487,51 @@ class TgCall(PyTgCalls):
                 if not last_track:
                     last_track = queue.get_last_autoplay_track_id(chat_id)
 
-                if last_track:
-                    msg = None
-                    if skip_user:
-                        msg = await self._safe_send_message(
-                            chat_id, _lang["autoplay_skip"].format(skip_user)
-                        )
-                    else:
-                        msg = await self._safe_send_message(
-                            chat_id, _lang["autoplay_next"]
-                        )
+                msg = None
+                if skip_user:
+                    msg = await self._safe_send_message(
+                        chat_id, _lang["autoplay_skip"].format(skip_user)
+                    )
+                else:
+                    msg = await self._safe_send_message(
+                        chat_id, _lang["autoplay_next"]
+                    )
 
+                if last_track:
                     media = await yt.get_related(
                         last_track,
                         chat_id=chat_id,
-                        video=getattr(current, "video", False) if current else False,
+                        video=is_video,
                         max_duration=config.DURATION_LIMIT,
                     )
-                    if media:
-                        queue.add(chat_id, media)
-                        media = queue.get_current(chat_id)
 
-                        if not media.file_path:
-                            media.file_path = await yt.download(
-                                media.id, video=media.video
-                            )
-                            if not media.file_path:
-                                await self.stop(chat_id)
-                                if msg:
-                                    return await self._safe_edit_text(
-                                        msg,
-                                        _lang["error_no_file"].format(
-                                            config.SUPPORT_CHAT
-                                        ),
-                                    )
-                                return
+                if not media:
+                    media = await self._pick_feed_media(chat_id, video=is_video)
 
-                        if msg:
-                            media.message_id = msg.id
-                        return await self.play_media(chat_id, msg, media)
-                    else:
-                        await self.stop(chat_id)
-                        if msg:
-                            return await self._safe_edit_text(
-                                msg, _lang["queue_finished"]
-                            )
-                        return await self._safe_send_message(
-                            chat_id, _lang["queue_finished"]
+                if media:
+                    queue.add(chat_id, media)
+                    media = queue.get_current(chat_id)
+
+                    if not media.file_path:
+                        media.file_path = await yt.download(
+                            media.id, video=media.video
                         )
+                        if not media.file_path:
+                            await self.stop(chat_id)
+                            if msg:
+                                return await self._safe_edit_text(
+                                    msg,
+                                    _lang["error_no_file"].format(config.SUPPORT_CHAT),
+                                )
+                            return
+
+                    if msg:
+                        media.message_id = msg.id
+                    return await self.play_media(chat_id, msg, media)
                 else:
                     await self.stop(chat_id)
+                    if msg:
+                        return await self._safe_edit_text(msg, _lang["queue_finished"])
                     return await self._safe_send_message(
                         chat_id, _lang["queue_finished"]
                     )
