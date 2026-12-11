@@ -35,6 +35,12 @@ async def play_hndlr(
     video: bool = False,
     url: str | None = None,
 ) -> None:
+    cmd = m.command[0].lower() if m.command else "play"
+    if cmd.endswith("force"):
+        force = True
+    if cmd.startswith("v"):
+        video = True
+
     try:
         sent = await m.reply_text(m.lang["play_searching"])
     except Exception:
@@ -88,15 +94,17 @@ async def play_hndlr(
     if not file:
         return await sent.edit_text(m.lang["play_usage"])
 
-    if file.duration_sec > config.DURATION_LIMIT:
+    duration_limit = getattr(config, "DURATION_LIMIT", 0)
+    if duration_limit and file.duration_sec and file.duration_sec > duration_limit:
         return await sent.edit_text(
-            m.lang["play_duration_limit"].format(config.DURATION_LIMIT // 60)
+            m.lang["play_duration_limit"].format(duration_limit // 60)
         )
 
     if await db.is_logger():
         asyncio.create_task(utils.play_log(m, sent.link, file.title, file.duration))
 
     file.user = mention
+    file.video = video
     if force:
         current = queue.get_current(m.chat.id)
         if current and current.message_id:
