@@ -6,7 +6,7 @@ from pyrogram import enums, filters, types
 
 from KartikMusic import app, config, db, lang
 from KartikMusic.helpers import buttons, utils
-from KartikMusic.plugins.bot.feed import _get_feed_safe, _feed_keyboard, send_dm_feed_prompt
+from KartikMusic.plugins.feed import _get_feed_safe, _feed_keyboard, send_dm_feed_prompt
 
 
 @app.on_message(filters.command(["help"]) & filters.private & ~app.bl_users)
