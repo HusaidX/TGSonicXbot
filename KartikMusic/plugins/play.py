@@ -1,6 +1,5 @@
 # All rights reserved.
 
-
 import asyncio
 from pathlib import Path
 
@@ -9,6 +8,7 @@ from pyrogram import filters, types
 from KartikMusic import Kartik, app, config, db, lang, queue, tg, yt
 from KartikMusic.helpers import buttons, utils
 from KartikMusic.helpers._play import checkUB
+from KartikMusic.plugins.feed import require_group_feed
 
 
 def playlist_to_queue(chat_id: int, tracks: list) -> str:
@@ -28,13 +28,16 @@ def playlist_to_queue(chat_id: int, tracks: list) -> str:
 @lang.language()
 @checkUB
 async def play_hndlr(
-    _,
+    client: app.__class__,
     m: types.Message,
     force: bool = False,
     m3u8: bool = False,
     video: bool = False,
     url: str | None = None,
 ) -> None:
+    if not await require_group_feed(client, m):
+        return
+
     cmd = m.command[0].lower() if m.command else "play"
     if cmd.endswith("force"):
         force = True
