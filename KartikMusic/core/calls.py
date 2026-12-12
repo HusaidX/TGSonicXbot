@@ -18,24 +18,48 @@ from pytgcalls.pytgcalls_session import PyTgCallsSession
 
 from KartikMusic import app, config, db, lang, logger, queue, thumb, userbot, yt
 from KartikMusic.helpers import Media, Track, buttons
+from KartikMusic.plugins.feed import FEED_OPTIONS, is_content_allowed
 
-FEED_QUERIES = {
-    "Religious": [
-        "Naat sharif",
-        "Islamic bayan",
-        "Bhajan",
-        "Gurbani",
-        "Gospel worship music",
+FEED_QUERIES: dict[str, list[str]] = {
+    "Hindu": [
+        "Hindu bhajan aarti devotional songs",
+        "Krishna Shiv Hanuman bhajan",
+        "Sanatan devotional music",
     ],
-    "Normal": [
-        "Trending Bollywood songs",
-        "Latest Lofi beats",
-        "Top English hits",
+    "Muslim": [
+        "Islamic nasheed naat devotional",
+        "Calm islamic vocals recitation",
+        "Spiritual islamic nasheeds",
     ],
-    "VIP": [
-        "Exclusive club mix",
-        "VIP bass boosted music",
-        "Premium instrumental tracks",
+    "Christian": [
+        "Christian worship hymns gospel songs",
+        "Peaceful christian praise music",
+        "Gospel choir songs",
+    ],
+    "Sikh": [
+        "Sikh shabad kirtan gurbani",
+        "Amrit kirtan gurbani tracks",
+        "Devotional shabad kirtan",
+    ],
+    "Buddhist": [
+        "Buddhist chants meditation music",
+        "Peaceful dharma chants",
+        "Mindfulness buddhist music",
+    ],
+    "Jain": [
+        "Jain bhajan stavan devotional",
+        "Navkar mantra bhajan",
+        "Peaceful jain stavan",
+    ],
+    "Parsi": [
+        "Zoroastrian monajat prayer music",
+        "Parsi devotional songs",
+        "Peaceful zoroastrian chants",
+    ],
+    "Other": [
+        "Peaceful acoustic instrumental music",
+        "Relaxing ambient melodies",
+        "Soothing classical instrumental",
     ],
 }
 
@@ -46,33 +70,76 @@ class TgCall(PyTgCalls):
         self.restarting = defaultdict(int)
         self.prefetch_tasks = {}
 
-    async def _get_feed_type(self, chat_id: int) -> str:
+    async def _get_feed_type(self, chat_id: int) -> str | None:
+        if hasattr(db, "group_feed") and chat_id in db.group_feed:
+            val = db.group_feed[chat_id]
+            if val in FEED_OPTIONS:
+                return val
+
         getter = getattr(db, "get_group_feed", None)
         if callable(getter):
             try:
                 feed = await getter(chat_id)
-                if feed in FEED_QUERIES:
+                if feed in FEED_OPTIONS:
                     return feed
             except Exception:
                 pass
-        return "Normal"
+
+        chatsdb = getattr(db, "chatsdb", None)
+        if chatsdb is not None:
+            try:
+                doc = await chatsdb.find_one({"_id": chat_id})
+                feed = doc.get("feed") if doc else None
+                if feed in FEED_OPTIONS:
+                    return feed
+            except Exception:
+                pass
+
+        return None
+
+    def _track_matches_feed(
+        self, feed_type: str | None, media: Media | Track | None
+    ) -> bool:
+        if not media or not feed_type or feed_type not in FEED_OPTIONS:
+            return True
+        title = (
+            getattr(media, "title", None)
+            or getattr(media, "name", None)
+            or ""
+        )
+        channel = (
+            getattr(media, "channel_name", None)
+            or getattr(media, "channel", None)
+            or ""
+        )
+        allowed, _ = is_content_allowed(feed_type, f"{title} {channel}".strip())
+        return allowed
 
     async def _pick_feed_media(
         self, chat_id: int, video: bool = False
     ) -> Media | Track | None:
         feed_type = await self._get_feed_type(chat_id)
-        topics = FEED_QUERIES.get(feed_type, FEED_QUERIES["Normal"])
-        query = random.choice(topics)
-        try:
-            return await yt.get_related(
-                query,
-                chat_id=chat_id,
-                video=video,
-                max_duration=config.DURATION_LIMIT,
-            )
-        except Exception as e:
-            logger.debug(f"Feed autoplay lookup failed in {chat_id} [{feed_type}]: {e}")
+        if not feed_type:
             return None
+
+        topics = FEED_QUERIES.get(feed_type, FEED_QUERIES["Other"])
+        shuffled_topics = random.sample(topics, k=len(topics))
+
+        for query in shuffled_topics:
+            try:
+                candidate = await yt.get_related(
+                    query,
+                    chat_id=chat_id,
+                    video=video,
+                    max_duration=config.DURATION_LIMIT,
+                )
+                if candidate and self._track_matches_feed(feed_type, candidate):
+                    return candidate
+            except Exception as e:
+                logger.debug(
+                    f"Feed autoplay lookup failed in {chat_id} [{feed_type} | {query}]: {e}"
+                )
+        return None
 
     async def pause(self, chat_id: int) -> bool:
         client = await db.get_assistant(chat_id)
@@ -148,7 +215,11 @@ class TgCall(PyTgCalls):
                 remaining = media.duration_sec - played_sec
 
                 if remaining <= 20:
+                    feed_type = await self._get_feed_type(chat_id)
                     next_media = queue.get_next(chat_id, check=True)
+                    if next_media and not self._track_matches_feed(feed_type, next_media):
+                        next_media = None
+
                     if not next_media and await db.get_autoplay(chat_id):
                         target_track = None
                         if isinstance(media, Track):
@@ -170,12 +241,14 @@ class TgCall(PyTgCalls):
                             target_track = queue.get_last_autoplay_track_id(chat_id)
 
                         if target_track:
-                            next_media = await yt.get_related(
+                            related = await yt.get_related(
                                 target_track,
                                 chat_id=chat_id,
                                 video=getattr(media, "video", False),
                                 max_duration=config.DURATION_LIMIT,
                             )
+                            if related and self._track_matches_feed(feed_type, related):
+                                next_media = related
 
                         if not next_media:
                             next_media = await self._pick_feed_media(
@@ -463,85 +536,85 @@ class TgCall(PyTgCalls):
         if current and current.message_id:
             await self._safe_delete_message(chat_id, current.message_id)
 
+        feed_type = await self._get_feed_type(chat_id)
         media = queue.get_next(chat_id)
+        if media and not self._track_matches_feed(feed_type, media):
+            media = None
+
         if not media:
-            if await db.get_autoplay(chat_id):
-                is_video = getattr(current, "video", False) if current else False
-                last_track = ""
-                if current:
-                    if isinstance(current, Track):
-                        last_track = current.id or current.url
-                    else:
-                        name = (
-                            getattr(current, "name", None)
-                            or getattr(current, "title", None)
-                            or ""
-                        )
-                        channel = (
-                            getattr(current, "channel_name", None)
-                            or getattr(current, "channel", None)
-                            or ""
-                        )
-                        last_track = f"{name} {channel}".strip()
-
-                if not last_track:
-                    last_track = queue.get_last_autoplay_track_id(chat_id)
-
-                msg = None
-                if skip_user:
-                    msg = await self._safe_send_message(
-                        chat_id, _lang["autoplay_skip"].format(skip_user)
-                    )
+            is_video = getattr(current, "video", False) if current else False
+            last_track = ""
+            if current:
+                if isinstance(current, Track):
+                    last_track = current.id or current.url
                 else:
-                    msg = await self._safe_send_message(
-                        chat_id, _lang["autoplay_next"]
+                    name = (
+                        getattr(current, "name", None)
+                        or getattr(current, "title", None)
+                        or ""
                     )
-
-                if last_track:
-                    media = await yt.get_related(
-                        last_track,
-                        chat_id=chat_id,
-                        video=is_video,
-                        max_duration=config.DURATION_LIMIT,
+                    channel = (
+                        getattr(current, "channel_name", None)
+                        or getattr(current, "channel", None)
+                        or ""
                     )
+                    last_track = f"{name} {channel}".strip()
 
-                if not media:
-                    media = await self._pick_feed_media(chat_id, video=is_video)
+            if not last_track:
+                last_track = queue.get_last_autoplay_track_id(chat_id)
 
-                if media:
-                    queue.add(chat_id, media)
-                    media = queue.get_current(chat_id)
+            msg = None
+            if skip_user:
+                msg = await self._safe_send_message(
+                    chat_id, _lang["autoplay_skip"].format(skip_user)
+                )
+            else:
+                msg = await self._safe_send_message(
+                    chat_id, _lang["autoplay_next"]
+                )
 
+            if last_track:
+                related = await yt.get_related(
+                    last_track,
+                    chat_id=chat_id,
+                    video=is_video,
+                    max_duration=config.DURATION_LIMIT,
+                )
+                if related and self._track_matches_feed(feed_type, related):
+                    media = related
+
+            if not media:
+                media = await self._pick_feed_media(chat_id, video=is_video)
+
+            if media:
+                queue.add(chat_id, media)
+                media = queue.get_current(chat_id)
+
+                if not media.file_path:
+                    media.file_path = await yt.download(
+                        media.id, video=media.video
+                    )
                     if not media.file_path:
-                        media.file_path = await yt.download(
-                            media.id, video=media.video
-                        )
-                        if not media.file_path:
-                            await self.stop(chat_id)
-                            if msg:
-                                return await self._safe_edit_text(
-                                    msg,
-                                    _lang["error_no_file"].format(config.SUPPORT_CHAT),
+                        retry_media = await self._pick_feed_media(chat_id, video=is_video)
+                        if retry_media:
+                            queue.add(chat_id, retry_media)
+                            media = queue.get_current(chat_id)
+                            if media and not media.file_path:
+                                media.file_path = await yt.download(
+                                    media.id, video=media.video
                                 )
-                            return
 
+                if media and media.file_path:
                     if msg:
                         media.message_id = msg.id
                     return await self.play_media(chat_id, msg, media)
-                else:
-                    await self.stop(chat_id)
-                    if msg:
-                        return await self._safe_edit_text(msg, _lang["queue_finished"])
-                    return await self._safe_send_message(
-                        chat_id, _lang["queue_finished"]
-                    )
-            else:
-                await self.stop(chat_id)
-                if skip_user:
-                    await self._safe_send_message(
-                        chat_id, _lang["play_skipped"].format(skip_user)
-                    )
-                return await self._safe_send_message(chat_id, _lang["queue_finished"])
+
+            if msg:
+                await self._safe_edit_text(
+                    msg,
+                    "No matching track found right now; keeping voice chat active.",
+                )
+            return
 
         msg = None
         if media.message_id:
