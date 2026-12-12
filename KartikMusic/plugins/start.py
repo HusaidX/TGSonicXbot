@@ -25,7 +25,11 @@ async def _help(_, m: types.Message):
 @app.on_message(filters.command(["start"]))
 @lang.language()
 async def start(client: app.__class__, message: types.Message):
-    if message.from_user and message.from_user.id in app.bl_users and message.from_user.id not in db.notified:
+    if (
+        message.from_user
+        and message.from_user.id in app.bl_users
+        and message.from_user.id not in db.notified
+    ):
         return await message.reply_text(message.lang["bl_user_notify"])
 
     if (
@@ -55,7 +59,7 @@ async def start(client: app.__class__, message: types.Message):
         current_feed = await get_explicit_group_feed(target_chat_id)
         status_label = current_feed if current_feed in FEED_OPTIONS else "Not Selected"
         return await message.reply_text(
-            f"Choose feed (**{status_label}**):",
+            f"Choose feed (<b>{status_label}</b>):",
             reply_markup=_feed_keyboard(target_chat_id),
         )
 
@@ -70,18 +74,25 @@ async def start(client: app.__class__, message: types.Message):
             return
 
     private = message.chat.type == enums.ChatType.PRIVATE
+    user_name = message.from_user.first_name if message.from_user else "there"
     _text = (
-        message.lang["start_pm"].format(message.from_user.first_name, app.name)
+        message.lang["start_pm"].format(user_name, app.name)
         if private
         else message.lang["start_gp"].format(app.name)
     )
 
     key = buttons.start_key(message.lang, private)
-    await message.reply_photo(
-        photo=config.START_IMG,
-        caption=_text,
-        reply_markup=key,
-    )
+    try:
+        await message.reply_photo(
+            photo=config.START_IMG,
+            caption=_text,
+            reply_markup=key,
+        )
+    except Exception:
+        await message.reply_text(
+            text=_text,
+            reply_markup=key,
+        )
 
     if private and message.from_user:
         if await db.is_user(message.from_user.id):
