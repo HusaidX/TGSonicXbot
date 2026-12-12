@@ -27,15 +27,15 @@ def _feed_keyboard(chat_id: int) -> types.InlineKeyboardMarkup:
         [
             [
                 types.InlineKeyboardButton(
-                    "🕌 Religious", callback_data=f"feedset:{chat_id}:Religious"
+                    "Religious", callback_data=f"feedset:{chat_id}:Religious"
                 ),
                 types.InlineKeyboardButton(
-                    "🎵 Normal", callback_data=f"feedset:{chat_id}:Normal"
+                    "Normal", callback_data=f"feedset:{chat_id}:Normal"
                 ),
             ],
             [
                 types.InlineKeyboardButton(
-                    "👑 VIP", callback_data=f"feedset:{chat_id}:VIP"
+                    "VIP", callback_data=f"feedset:{chat_id}:VIP"
                 ),
             ],
         ]
@@ -52,15 +52,14 @@ async def send_dm_feed_prompt(client: app.__class__, chat_message: types.Message
         [
             [
                 types.InlineKeyboardButton(
-                    "⚙️ Personal Chat mein Feed Chunein",
+                    "Select Feed in DM",
                     url=f"https://t.me/{bot_username}?start=feed_{chat_message.chat.id}",
                 )
             ]
         ]
     )
     await chat_message.reply_text(
-        "Group ke liye **Content Feed** (`Religious`, `Normal`, `VIP`) set karne ke liye "
-        "niche button par click karke personal chat mein option chunein:",
+        "Please select a content feed (Religious, Normal, or VIP) for this group using the button below to open DM.",
         reply_markup=prompt_btn,
         quote=True,
     )
@@ -76,7 +75,7 @@ async def feed_command(client: app.__class__, message: types.Message):
             enums.ChatMemberStatus.ADMINISTRATOR,
             enums.ChatMemberStatus.OWNER,
         ):
-            return await message.reply_text("Sirf group ke Admins feed set kar sakte hain.")
+            return await message.reply_text("Only group admins can change the feed.")
     except Exception:
         return
 
@@ -95,19 +94,17 @@ async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
             enums.ChatMemberStatus.OWNER,
         ):
             return await query.answer(
-                "Sirf group ke Admins feed badal sakte hain.", show_alert=True
+                "Only group admins can change the feed.", show_alert=True
             )
     except Exception:
-        return await query.answer("Group verify nahi ho paya.", show_alert=True)
+        return await query.answer("Unable to verify group admin status.", show_alert=True)
 
     await _set_feed_safe(target_chat_id, feed_choice)
-    await query.message.edit_text(
-        f"✅ Group ke liye **{feed_choice}** feed set kar di gayi hai!"
-    )
+    await query.message.edit_text(f"Feed set to **{feed_choice}**.")
     try:
         await client.send_message(
             target_chat_id,
-            f"📢 Admin ne is group ki feed **{feed_choice}** par set kar di hai.",
+            f"Group feed has been updated to **{feed_choice}**.",
         )
     except Exception:
         pass
