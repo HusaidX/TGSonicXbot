@@ -6,14 +6,29 @@ from pyrogram import enums, filters, types
 
 from KartikMusic import app, config, db, lang
 from KartikMusic.helpers import buttons, utils
-from KartikMusic.plugins.feed import _get_feed_safe, _feed_keyboard, send_dm_feed_prompt
+from KartikMusic.plugins.feed import (
+    FEED_OPTIONS,
+    _feed_keyboard,
+    get_explicit_group_feed,
+    send_dm_feed_prompt,
+)
+
+ALL_COMMANDS_HELP_TEXT = (
+    "<b>Bot Commands</b>\n\n"
+    "• <code>/feed</code> or <code>/setfeed</code> — Open the button prompt to select or change the group feed (Religious, Normal, VIP) in DM. Any group admin can update it.\n"
+    "• <code>/sync</code> — Ping and refresh saved groups from the Logs Group before broadcasting.\n"
+    "• <code>/livegroups</code> — Scan and list active groups where the bot is currently present.\n"
+    "• <code>/cleanchats</code> — Remove dead or invalid group IDs from the database.\n"
+    "• <code>/leavechat &lt;chat_id&gt;</code> — Leave a specific group and remove it from the database."
+)
 
 
 @app.on_message(filters.command(["help"]) & filters.private & ~app.bl_users)
 @lang.language()
 async def _help(_, m: types.Message):
+    help_body = f"{m.lang['help_menu']}\n\n{ALL_COMMANDS_HELP_TEXT}"
     await m.reply_text(
-        text=m.lang["help_menu"],
+        text=help_body,
         reply_markup=buttons.help_markup(m.lang),
         quote=True,
     )
@@ -42,16 +57,17 @@ async def start(client: app.__class__, message: types.Message):
                 enums.ChatMemberStatus.OWNER,
             ):
                 return await message.reply_text(
-                    "Sirf group ke Admins hi feed select kar sakte hain."
+                    "Only group admins can select or change the feed."
                 )
         except Exception:
             return await message.reply_text(
-                "Group verify nahi ho paya. Ensure karein ki bot group mein maujood hai."
+                "Unable to verify group. Make sure the bot is in the group."
             )
 
-        current_feed = await _get_feed_safe(target_chat_id)
+        current_feed = await get_explicit_group_feed(target_chat_id)
+        status_label = current_feed if current_feed in FEED_OPTIONS else "Not Selected"
         return await message.reply_text(
-            f"Group ke liye **Content Feed** chunein (Current: **{current_feed}**):",
+            f"Select a content feed for the group (Current: **{status_label}**):",
             reply_markup=_feed_keyboard(target_chat_id),
         )
 
@@ -78,10 +94,14 @@ async def start(client: app.__class__, message: types.Message):
         await utils.send_log(message)
         await db.add_user(message.from_user.id)
     else:
-        if await db.is_chat(message.chat.id):
-            return
-        await utils.send_log(message, True)
-        await db.add_chat(message.chat.id)
+        if not await db.is_chat(message.chat.id):
+            await utils.send_log(message, True)
+            await db.add_chat(message.chat.id)
+        if await get_explicit_group_feed(message.chat.id) not in FEED_OPTIONS:
+            try:
+                await send_dm_feed_prompt(client, message)
+            except Exception:
+                pass
 
 
 @app.on_message(
@@ -115,7 +135,6 @@ async def _new_member(client: app.__class__, message: types.Message):
     if message.chat.type != enums.ChatType.SUPERGROUP:
         return await message.chat.leave()
 
-    await asyncio.sleep(2)
     for member in message.new_chat_members:
         if member.id == app.id:
             if not await db.is_chat(message.chat.id):
@@ -126,3 +145,4 @@ async def _new_member(client: app.__class__, message: types.Message):
                 await send_dm_feed_prompt(client, message)
             except Exception:
                 pass
+            break
