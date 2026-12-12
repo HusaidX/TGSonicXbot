@@ -92,7 +92,6 @@ async def send_dm_feed_prompt(
     await chat_message.reply_text(
         body,
         reply_markup=prompt_btn,
-        quote=True,
     )
 
 
