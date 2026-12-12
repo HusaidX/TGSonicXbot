@@ -1,6 +1,5 @@
 # All rights reserved.
 
-
 import random
 
 from pyrogram import enums, types
@@ -140,11 +139,14 @@ class Inline:
                 "vclog",
                 "autoplay",
             ]
-            buttons = [
-                self.ikb(text=_lang[f"help_{i}"], callback_data=f"help {cb}")
+            help_buttons = [
+                self.ikb(
+                    text=_lang.get(f"help_{i}", cb.title()),
+                    callback_data=f"help {cb}",
+                )
                 for i, cb in enumerate(cbs)
             ]
-            rows += [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
+            rows += [help_buttons[i : i + 3] for i in range(0, len(help_buttons), 3)]
             rows.append(
                 [
                     self.ikb(text=_lang["back"], callback_data="help home"),
@@ -174,14 +176,14 @@ class Inline:
     def lang_markup(self, _lang: str) -> types.InlineKeyboardMarkup:
         langs = lang.get_languages()
 
-        buttons = [
+        lang_buttons = [
             self.ikb(
                 text=f"{name} ({code}) {'✔️' if code == _lang else ''}",
                 callback_data=f"lang_change {code}",
             )
             for code, name in langs.items()
         ]
-        rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+        rows = [lang_buttons[i : i + 2] for i in range(0, len(lang_buttons), 2)]
         return self.ikm(rows)
 
     def ping_markup(self, text: str) -> types.InlineKeyboardMarkup:
