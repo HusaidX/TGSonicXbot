@@ -1,6 +1,5 @@
 # All rights reserved.
 
-
 import os
 import re
 import time
@@ -10,6 +9,15 @@ from pyrogram import enums, errors, filters, types
 
 from KartikMusic import Kartik, app, db, lang, queue, tg, yt
 from KartikMusic.helpers import admin_check, buttons, can_manage_vc
+
+EXTRA_COMMANDS_HELP = (
+    "<b>Feed & Group Management Commands</b>\n"
+    "• <code>/feed</code> or <code>/setfeed</code> — Select or change the group feed (Religious, Normal, VIP) via DM buttons. Any group admin can update it.\n"
+    "• <code>/sync</code> — Ping and refresh saved groups from the Logs Group before broadcasting.\n"
+    "• <code>/livegroups</code> — Scan and list active groups where the bot is currently present.\n"
+    "• <code>/cleanchats</code> — Remove dead or invalid group IDs from the database.\n"
+    "• <code>/leavechat &lt;chat_id&gt;</code> — Leave a specific group and remove it from the database."
+)
 
 
 @app.on_callback_query(filters.regex("cancel_dl") & ~app.bl_users)
@@ -214,7 +222,7 @@ async def _controls(_, query: types.CallbackQuery):
 async def _help(_, query: types.CallbackQuery):
     data = query.data.split()
     if len(data) == 1:
-        _text = query.lang["help_menu"]
+        _text = f"{query.lang['help_menu']}\n\n{EXTRA_COMMANDS_HELP}"
         _key = buttons.help_markup(query.lang)
     elif data[1] == "home":
         private = query.message.chat.type == enums.ChatType.PRIVATE
@@ -225,7 +233,7 @@ async def _help(_, query: types.CallbackQuery):
         )
         _key = buttons.start_key(query.lang, private)
     elif data[1] == "back":
-        _text = query.lang["help_menu"]
+        _text = f"{query.lang['help_menu']}\n\n{EXTRA_COMMANDS_HELP}"
         _key = buttons.help_markup(query.lang)
     elif data[1] == "close":
         try:
@@ -234,7 +242,12 @@ async def _help(_, query: types.CallbackQuery):
         except Exception:
             return
     else:
-        _text = query.lang[f"help_{data[1]}"]
+        base_help = query.lang.get(f"help_{data[1]}", "")
+        _text = (
+            f"{base_help}\n\n{EXTRA_COMMANDS_HELP}"
+            if base_help
+            else EXTRA_COMMANDS_HELP
+        )
         _key = buttons.help_markup(query.lang, True)
 
     try:
