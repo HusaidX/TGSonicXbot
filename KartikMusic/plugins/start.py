@@ -1,7 +1,5 @@
 # All rights reserved.
 
-import asyncio
-
 from pyrogram import enums, filters, types
 
 from KartikMusic import app, config, db, lang
@@ -10,25 +8,16 @@ from KartikMusic.plugins.feed import (
     FEED_OPTIONS,
     _feed_keyboard,
     get_explicit_group_feed,
+    require_group_feed,
     send_dm_feed_prompt,
-)
-
-ALL_COMMANDS_HELP_TEXT = (
-    "<b>Bot Commands</b>\n\n"
-    "• <code>/feed</code> or <code>/setfeed</code> — Open the button prompt to select or change the group feed (Religious, Normal, VIP) in DM. Any group admin can update it.\n"
-    "• <code>/sync</code> — Ping and refresh saved groups from the Logs Group before broadcasting.\n"
-    "• <code>/livegroups</code> — Scan and list active groups where the bot is currently present.\n"
-    "• <code>/cleanchats</code> — Remove dead or invalid group IDs from the database.\n"
-    "• <code>/leavechat &lt;chat_id&gt;</code> — Leave a specific group and remove it from the database."
 )
 
 
 @app.on_message(filters.command(["help"]) & filters.private & ~app.bl_users)
 @lang.language()
 async def _help(_, m: types.Message):
-    help_body = f"{m.lang['help_menu']}\n\n{ALL_COMMANDS_HELP_TEXT}"
     await m.reply_text(
-        text=help_body,
+        text=m.lang["help_menu"],
         reply_markup=buttons.help_markup(m.lang),
         quote=True,
     )
@@ -67,12 +56,19 @@ async def start(client: app.__class__, message: types.Message):
         current_feed = await get_explicit_group_feed(target_chat_id)
         status_label = current_feed if current_feed in FEED_OPTIONS else "Not Selected"
         return await message.reply_text(
-            f"Select a content feed for the group (Current: **{status_label}**):",
+            f"Choose feed (**{status_label}**):",
             reply_markup=_feed_keyboard(target_chat_id),
         )
 
     if len(message.command) > 1 and message.command[1] == "help":
         return await _help(_, message)
+
+    if message.chat.type != enums.ChatType.PRIVATE:
+        if not await db.is_chat(message.chat.id):
+            await utils.send_log(message, True)
+            await db.add_chat(message.chat.id)
+        if not await require_group_feed(client, message):
+            return
 
     private = message.chat.type == enums.ChatType.PRIVATE
     _text = (
@@ -93,22 +89,16 @@ async def start(client: app.__class__, message: types.Message):
             return
         await utils.send_log(message)
         await db.add_user(message.from_user.id)
-    else:
-        if not await db.is_chat(message.chat.id):
-            await utils.send_log(message, True)
-            await db.add_chat(message.chat.id)
-        if await get_explicit_group_feed(message.chat.id) not in FEED_OPTIONS:
-            try:
-                await send_dm_feed_prompt(client, message)
-            except Exception:
-                pass
 
 
 @app.on_message(
     filters.command(["playmode", "settings"]) & filters.group & ~app.bl_users
 )
 @lang.language()
-async def settings(_, message: types.Message):
+async def settings(client: app.__class__, message: types.Message):
+    if not await require_group_feed(client, message):
+        return
+
     admin_only = await db.get_play_mode(message.chat.id)
     cmd_delete = await db.get_cmd_delete(message.chat.id)
     thumbnail = await db.get_thumb_mode(message.chat.id)
