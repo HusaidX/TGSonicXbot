@@ -63,12 +63,53 @@ FEED_QUERIES: dict[str, list[str]] = {
     ],
 }
 
+SEARCH_TIMEOUT = 10.0
+DOWNLOAD_TIMEOUT = 25.0
+
 
 class TgCall(PyTgCalls):
     def __init__(self):
         self.clients = []
         self.restarting = defaultdict(int)
         self.prefetch_tasks = {}
+        self._next_locks = defaultdict(asyncio.Lock)
+
+    async def _fast_related(
+        self, query: str, chat_id: int, video: bool = False
+    ) -> Media | Track | None:
+        try:
+            return await asyncio.wait_for(
+                yt.get_related(
+                    query,
+                    chat_id=chat_id,
+                    video=video,
+                    max_duration=config.DURATION_LIMIT,
+                ),
+                timeout=SEARCH_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            logger.debug(f"Search timed out ({SEARCH_TIMEOUT}s) for: {query}")
+            return None
+        except Exception as e:
+            logger.debug(f"Search error for '{query}': {e}")
+            return None
+
+    async def _fast_download(
+        self, media_id: str, video: bool = False
+    ) -> str | None:
+        if not media_id:
+            return None
+        try:
+            return await asyncio.wait_for(
+                yt.download(media_id, video=video),
+                timeout=DOWNLOAD_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            logger.debug(f"Download timed out ({DOWNLOAD_TIMEOUT}s) for: {media_id}")
+            return None
+        except Exception as e:
+            logger.debug(f"Download error for '{media_id}': {e}")
+            return None
 
     async def _get_feed_type(self, chat_id: int) -> str | None:
         if hasattr(db, "group_feed") and chat_id in db.group_feed:
@@ -126,19 +167,9 @@ class TgCall(PyTgCalls):
         shuffled_topics = random.sample(topics, k=len(topics))
 
         for query in shuffled_topics:
-            try:
-                candidate = await yt.get_related(
-                    query,
-                    chat_id=chat_id,
-                    video=video,
-                    max_duration=config.DURATION_LIMIT,
-                )
-                if candidate and self._track_matches_feed(feed_type, candidate):
-                    return candidate
-            except Exception as e:
-                logger.debug(
-                    f"Feed autoplay lookup failed in {chat_id} [{feed_type} | {query}]: {e}"
-                )
+            candidate = await self._fast_related(query, chat_id=chat_id, video=video)
+            if candidate and self._track_matches_feed(feed_type, candidate):
+                return candidate
         return None
 
     async def pause(self, chat_id: int) -> bool:
@@ -241,11 +272,10 @@ class TgCall(PyTgCalls):
                             target_track = queue.get_last_autoplay_track_id(chat_id)
 
                         if target_track:
-                            related = await yt.get_related(
+                            related = await self._fast_related(
                                 target_track,
                                 chat_id=chat_id,
                                 video=getattr(media, "video", False),
-                                max_duration=config.DURATION_LIMIT,
                             )
                             if related and self._track_matches_feed(feed_type, related):
                                 next_media = related
@@ -259,7 +289,7 @@ class TgCall(PyTgCalls):
                             queue.add(chat_id, next_media)
 
                     if next_media and not next_media.file_path:
-                        next_media.file_path = await yt.download(
+                        next_media.file_path = await self._fast_download(
                             next_media.id, video=next_media.video
                         )
                     break
@@ -304,7 +334,7 @@ class TgCall(PyTgCalls):
         client: PyTgCalls,
         chat_id: int,
         stream: types.MediaStream,
-        timeout: float = 30.0,
+        timeout: float = 25.0,
     ) -> None:
         await asyncio.wait_for(client.play(chat_id, stream), timeout=timeout)
 
@@ -337,7 +367,7 @@ class TgCall(PyTgCalls):
         self.restarting[chat_id] += 1
         try:
             if await db.get_call(chat_id):
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.2)
             client = await db.get_assistant(chat_id)
             _lang = await lang.get_lang(chat_id)
             _thumb_mode = await db.get_thumb_mode(chat_id)
@@ -366,7 +396,7 @@ class TgCall(PyTgCalls):
             )
 
             try:
-                await self._play_with_timeout(client, chat_id, stream, timeout=30.0)
+                await self._play_with_timeout(client, chat_id, stream, timeout=25.0)
             except (
                 asyncio.TimeoutError,
                 TimeoutError,
@@ -378,7 +408,7 @@ class TgCall(PyTgCalls):
                     f"Retrying client.play in {chat_id} after {type(first_err).__name__}: {first_err!r}"
                 )
                 if isinstance(media, Track) and media.id:
-                    refreshed = await yt.download(media.id, video=media.video)
+                    refreshed = await self._fast_download(media.id, video=media.video)
                     if refreshed:
                         media.file_path = refreshed
                         stream = types.MediaStream(
@@ -395,8 +425,8 @@ class TgCall(PyTgCalls):
                                 media.file_path, bool(media.video), seek_time
                             ),
                         )
-                await asyncio.sleep(1.5)
-                await self._play_with_timeout(client, chat_id, stream, timeout=35.0)
+                await asyncio.sleep(1.0)
+                await self._play_with_timeout(client, chat_id, stream, timeout=25.0)
 
             media.played_at = time.time()
             if seek_time:
@@ -504,7 +534,7 @@ class TgCall(PyTgCalls):
             await self.stop(chat_id)
             await self._safe_edit_text(message, _lang["error_rtmp"])
         finally:
-            await asyncio.sleep(2)
+            await asyncio.sleep(1.5)
             self.restarting[chat_id] = max(0, self.restarting[chat_id] - 1)
 
     async def replay(self, chat_id: int) -> None:
@@ -524,159 +554,133 @@ class TgCall(PyTgCalls):
         await self.play_media(chat_id, msg, media)
 
     async def play_next(self, chat_id: int, skip_user: str | None = None) -> None:
-        if task := self.prefetch_tasks.pop(chat_id, None):
-            task.cancel()
-
-        if loop := await db.get_loop(chat_id):
-            await db.set_loop(chat_id, loop - 1)
-            return await self.replay(chat_id)
-
-        _lang = await lang.get_lang(chat_id)
-        current = queue.get_current(chat_id)
-        if current and current.message_id:
-            await self._safe_delete_message(chat_id, current.message_id)
-
-        feed_type = await self._get_feed_type(chat_id)
-        media = queue.get_next(chat_id)
-        if media and not self._track_matches_feed(feed_type, media):
-            media = None
-
-        if not media:
-            is_video = getattr(current, "video", False) if current else False
-            last_track = ""
-            if current:
-                if isinstance(current, Track):
-                    last_track = current.id or current.url
-                else:
-                    name = (
-                        getattr(current, "name", None)
-                        or getattr(current, "title", None)
-                        or ""
-                    )
-                    channel = (
-                        getattr(current, "channel_name", None)
-                        or getattr(current, "channel", None)
-                        or ""
-                    )
-                    last_track = f"{name} {channel}".strip()
-
-            if not last_track:
-                last_track = queue.get_last_autoplay_track_id(chat_id)
-
-            msg = None
-            if skip_user:
-                msg = await self._safe_send_message(
-                    chat_id, _lang["autoplay_skip"].format(skip_user)
-                )
-            else:
-                msg = await self._safe_send_message(
-                    chat_id, _lang["autoplay_next"]
-                )
-
-            if last_track:
-                related = await yt.get_related(
-                    last_track,
-                    chat_id=chat_id,
-                    video=is_video,
-                    max_duration=config.DURATION_LIMIT,
-                )
-                if related and self._track_matches_feed(feed_type, related):
-                    media = related
-
-            if not media:
-                media = await self._pick_feed_media(chat_id, video=is_video)
-
-            if media:
-                queue.add(chat_id, media)
-                media = queue.get_current(chat_id)
-
-                if not media.file_path:
-                    media.file_path = await yt.download(
-                        media.id, video=media.video
-                    )
-                    if not media.file_path:
-                        retry_media = await self._pick_feed_media(chat_id, video=is_video)
-                        if retry_media:
-                            queue.add(chat_id, retry_media)
-                            media = queue.get_current(chat_id)
-                            if media and not media.file_path:
-                                media.file_path = await yt.download(
-                                    media.id, video=media.video
-                                )
-
-                if media and media.file_path:
-                    if msg:
-                        media.message_id = msg.id
-                    return await self.play_media(chat_id, msg, media)
-
-            if msg:
-                await self._safe_edit_text(
-                    msg,
-                    "No matching track found right now; keeping voice chat active.",
-                )
+        lock = self._next_locks[chat_id]
+        if lock.locked():
             return
 
-        msg = None
-        if media.message_id:
-            try:
-                msg = await app.get_messages(chat_id, media.message_id)
-                if not msg or not msg.id or msg.empty:
-                    msg = None
-                else:
-                    if getattr(media, "user", None) == "Autoplay":
-                        text = (
-                            _lang["autoplay_skip"].format(skip_user)
-                            if skip_user
-                            else _lang["autoplay_next"]
-                        )
-                    else:
-                        text = (
-                            _lang["play_skipped"].format(skip_user)
-                            + "\n\n"
-                            + _lang["play_next"]
-                            if skip_user
-                            else _lang["play_next"]
-                        )
-                    await self._safe_edit_text(msg, text)
-            except (
-                errors.ChannelInvalid,
-                errors.PeerIdInvalid,
-                errors.ChannelPrivate,
-            ):
-                await self.stop(chat_id)
-                return
-            except Exception:
-                msg = None
+        async with lock:
+            if task := self.prefetch_tasks.pop(chat_id, None):
+                task.cancel()
 
-        if not msg:
-            if getattr(media, "user", None) == "Autoplay":
-                text = (
+            if loop := await db.get_loop(chat_id):
+                await db.set_loop(chat_id, loop - 1)
+                return await self.replay(chat_id)
+
+            _lang = await lang.get_lang(chat_id)
+            current = queue.get_current(chat_id)
+            if current and current.message_id:
+                await self._safe_delete_message(chat_id, current.message_id)
+
+            feed_type = await self._get_feed_type(chat_id)
+            media = queue.get_next(chat_id)
+            if media and not self._track_matches_feed(feed_type, media):
+                media = None
+
+            if not media:
+                is_video = getattr(current, "video", False) if current else False
+                msg = await self._safe_send_message(
+                    chat_id,
                     _lang["autoplay_skip"].format(skip_user)
                     if skip_user
-                    else _lang["autoplay_next"]
+                    else _lang["autoplay_next"],
                 )
-            else:
-                text = (
-                    _lang["play_skipped"].format(skip_user)
-                    + "\n\n"
-                    + _lang["play_next"]
-                    if skip_user
-                    else _lang["play_next"]
-                )
-            msg = await self._safe_send_message(chat_id=chat_id, text=text)
 
-        if not media.file_path:
-            media.file_path = await yt.download(media.id, video=media.video)
-            if not media.file_path:
+                media = await self._pick_feed_media(chat_id, video=is_video)
+                if not media and current:
+                    last_track = (
+                        current.id
+                        if isinstance(current, Track) and current.id
+                        else (getattr(current, "title", None) or "")
+                    )
+                    if last_track:
+                        related = await self._fast_related(
+                            last_track, chat_id=chat_id, video=is_video
+                        )
+                        if related and self._track_matches_feed(feed_type, related):
+                            media = related
+
+                if media:
+                    queue.add(chat_id, media)
+                    media = queue.get_current(chat_id)
+
+                    if media and not media.file_path:
+                        media.file_path = await self._fast_download(
+                            media.id, video=media.video
+                        )
+
+                    if media and media.file_path:
+                        if msg:
+                            media.message_id = msg.id
+                        return await self.play_media(chat_id, msg, media)
+
                 if msg:
                     await self._safe_edit_text(
-                        msg, _lang["error_no_file"].format(config.SUPPORT_CHAT)
+                        msg,
+                        "No matching track found right now; keeping voice chat active.",
                     )
-                return await self.play_next(chat_id)
+                return
 
-        if msg:
-            media.message_id = msg.id
-        await self.play_media(chat_id, msg, media)
+            msg = None
+            if media.message_id:
+                try:
+                    msg = await app.get_messages(chat_id, media.message_id)
+                    if not msg or not msg.id or msg.empty:
+                        msg = None
+                    else:
+                        if getattr(media, "user", None) == "Autoplay":
+                            text = (
+                                _lang["autoplay_skip"].format(skip_user)
+                                if skip_user
+                                else _lang["autoplay_next"]
+                            )
+                        else:
+                            text = (
+                                _lang["play_skipped"].format(skip_user)
+                                + "\n\n"
+                                + _lang["play_next"]
+                                if skip_user
+                                else _lang["play_next"]
+                            )
+                        await self._safe_edit_text(msg, text)
+                except (
+                    errors.ChannelInvalid,
+                    errors.PeerIdInvalid,
+                    errors.ChannelPrivate,
+                ):
+                    await self.stop(chat_id)
+                    return
+                except Exception:
+                    msg = None
+
+            if not msg:
+                if getattr(media, "user", None) == "Autoplay":
+                    text = (
+                        _lang["autoplay_skip"].format(skip_user)
+                        if skip_user
+                        else _lang["autoplay_next"]
+                    )
+                else:
+                    text = (
+                        _lang["play_skipped"].format(skip_user)
+                        + "\n\n"
+                        + _lang["play_next"]
+                        if skip_user
+                        else _lang["play_next"]
+                    )
+                msg = await self._safe_send_message(chat_id=chat_id, text=text)
+
+            if not media.file_path:
+                media.file_path = await self._fast_download(media.id, video=media.video)
+                if not media.file_path:
+                    if msg:
+                        await self._safe_edit_text(
+                            msg, _lang["error_no_file"].format(config.SUPPORT_CHAT)
+                        )
+                    return
+
+            if msg:
+                media.message_id = msg.id
+            await self.play_media(chat_id, msg, media)
 
     async def ping(self) -> float:
         pings = [client.ping for client in self.clients]
