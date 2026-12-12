@@ -19,14 +19,13 @@ async def _help(_, m: types.Message):
     await m.reply_text(
         text=m.lang["help_menu"],
         reply_markup=buttons.help_markup(m.lang),
-        quote=True,
     )
 
 
 @app.on_message(filters.command(["start"]))
 @lang.language()
 async def start(client: app.__class__, message: types.Message):
-    if message.from_user.id in app.bl_users and message.from_user.id not in db.notified:
+    if message.from_user and message.from_user.id in app.bl_users and message.from_user.id not in db.notified:
         return await message.reply_text(message.lang["bl_user_notify"])
 
     if (
@@ -84,7 +83,7 @@ async def start(client: app.__class__, message: types.Message):
         reply_markup=key,
     )
 
-    if private:
+    if private and message.from_user:
         if await db.is_user(message.from_user.id):
             return
         await utils.send_log(message)
@@ -115,7 +114,6 @@ async def settings(client: app.__class__, message: types.Message):
             _language,
             message.chat.id,
         ),
-        quote=True,
     )
 
 
