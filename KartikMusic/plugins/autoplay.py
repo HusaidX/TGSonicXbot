@@ -1,18 +1,11 @@
-#
-# Copyright (C) 2025-present by TheAloneTeam@Github, < https://github.com/TheAloneTeam >.
-#
-# This file is part of < https://github.com/TheAloneTeam/KartikMusic > project,
-# and is released under the "MIT License".
-# Please see < https://github.com/TheAloneTeam/KartikMusic/blob/master/LICENSE >
-#
 # All rights reserved.
-#
 
 from pyrogram import filters, types
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from KartikMusic import app, db, lang
+from KartikMusic import app, db, lang, queue
 from KartikMusic.helpers import can_manage_vc
+from KartikMusic.plugins.feed import require_group_feed
 
 
 def autoplay_markup(state: bool) -> InlineKeyboardMarkup:
@@ -25,7 +18,10 @@ def autoplay_markup(state: bool) -> InlineKeyboardMarkup:
 @app.on_message(filters.command(["autoplay"]) & filters.group & ~app.bl_users)
 @lang.language()
 @can_manage_vc
-async def _autoplay(_, m: types.Message):
+async def _autoplay(client: app.__class__, m: types.Message):
+    if not await require_group_feed(client, m):
+        return
+
     if len(m.command) > 1:
         arg = m.command[1].lower()
         if arg in ["enable", "on"]:
@@ -41,8 +37,8 @@ async def _autoplay(_, m: types.Message):
     state = await db.get_autoplay(m.chat.id)
     text = (
         "<b>Autoplay Control</b>\n\n"
-        "When autoplay is enabled, the bot will automatically play recommended songs "
-        "from supported platforms when the queue is empty."
+        "When autoplay is enabled, the bot will automatically play feed-matched "
+        "songs when the queue is empty."
     )
     return await m.reply_text(text, reply_markup=autoplay_markup(state))
 
@@ -63,8 +59,8 @@ async def _autoplay_callback(_, cb: types.CallbackQuery):
 
     text = (
         "<b>Autoplay Control</b>\n\n"
-        "When autoplay is enabled, the bot will automatically play recommended songs "
-        "from supported platforms when the queue is empty."
+        "When autoplay is enabled, the bot will automatically play feed-matched "
+        "songs when the queue is empty."
     )
     try:
         await cb.edit_message_text(text, reply_markup=autoplay_markup(new_state))
