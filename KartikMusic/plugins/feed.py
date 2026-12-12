@@ -1,10 +1,245 @@
 # All rights reserved.
 
+import re
 from pyrogram import enums, filters, types
 
 from KartikMusic import app, db
 
-FEED_OPTIONS = ("Religious", "Normal", "VIP")
+FEED_OPTIONS = (
+    "Hindu",
+    "Muslim",
+    "Christian",
+    "Sikh",
+    "Buddhist",
+    "Jain",
+    "Parsi",
+    "Other",
+)
+
+# Cross-feed / sensitive terms to block per selected feed category
+_BLOCKED_KEYWORDS_BY_FEED: dict[str, tuple[str, ...]] = {
+    "Hindu": (
+        "allah",
+        "quran",
+        "koran",
+        "namaz",
+        "azan",
+        "islamic",
+        "muslim",
+        "shia",
+        "sunni",
+        "bible",
+        "jesus",
+        "christian",
+        "church",
+        "waheguru",
+        "gurbani",
+        "guru granth",
+        "sikh",
+        "buddha",
+        "dhamma",
+        "buddhist",
+        "jain",
+        "mahavir",
+        "zoroastrian",
+        "parsi",
+        "ahura",
+    ),
+    "Muslim": (
+        "bhajan",
+        "aarti",
+        "hanuman",
+        "shiva",
+        "shiv",
+        "krishna",
+        "ram",
+        "rama",
+        "durga",
+        "kali",
+        "hindu",
+        "sanatan",
+        "gita",
+        "geeta",
+        "bible",
+        "jesus",
+        "christian",
+        "church",
+        "waheguru",
+        "gurbani",
+        "sikh",
+        "buddha",
+        "buddhist",
+        "jain",
+        "mahavir",
+        "parsi",
+    ),
+    "Christian": (
+        "bhajan",
+        "aarti",
+        "hanuman",
+        "shiva",
+        "shiv",
+        "krishna",
+        "ram",
+        "rama",
+        "durga",
+        "hindu",
+        "sanatan",
+        "allah",
+        "quran",
+        "koran",
+        "namaz",
+        "azan",
+        "muslim",
+        "shia",
+        "sunni",
+        "waheguru",
+        "gurbani",
+        "sikh",
+        "buddha",
+        "buddhist",
+        "jain",
+        "parsi",
+    ),
+    "Sikh": (
+        "bhajan",
+        "aarti",
+        "hanuman",
+        "shiva",
+        "krishna",
+        "durga",
+        "hindu",
+        "allah",
+        "quran",
+        "koran",
+        "namaz",
+        "muslim",
+        "shia",
+        "sunni",
+        "bible",
+        "jesus",
+        "christian",
+        "church",
+        "buddha",
+        "buddhist",
+        "jain",
+        "parsi",
+    ),
+    "Buddhist": (
+        "bhajan",
+        "aarti",
+        "hanuman",
+        "shiva",
+        "krishna",
+        "durga",
+        "hindu",
+        "allah",
+        "quran",
+        "koran",
+        "namaz",
+        "muslim",
+        "shia",
+        "sunni",
+        "bible",
+        "jesus",
+        "christian",
+        "church",
+        "waheguru",
+        "gurbani",
+        "sikh",
+        "jain",
+        "parsi",
+    ),
+    "Jain": (
+        "bhajan",
+        "aarti",
+        "hanuman",
+        "shiva",
+        "krishna",
+        "durga",
+        "hindu",
+        "allah",
+        "quran",
+        "koran",
+        "namaz",
+        "muslim",
+        "shia",
+        "sunni",
+        "bible",
+        "jesus",
+        "christian",
+        "church",
+        "waheguru",
+        "gurbani",
+        "sikh",
+        "buddha",
+        "buddhist",
+        "parsi",
+    ),
+    "Parsi": (
+        "bhajan",
+        "aarti",
+        "hanuman",
+        "shiva",
+        "krishna",
+        "durga",
+        "hindu",
+        "allah",
+        "quran",
+        "koran",
+        "namaz",
+        "muslim",
+        "shia",
+        "sunni",
+        "bible",
+        "jesus",
+        "christian",
+        "church",
+        "waheguru",
+        "gurbani",
+        "sikh",
+        "buddha",
+        "buddhist",
+        "jain",
+    ),
+    "Other": (),
+}
+
+# Generally offensive / hate / derogatory words to block across filtered feeds
+_GENERAL_OFFENSIVE_WORDS: tuple[str, ...] = (
+    "gali",
+    "gaali",
+    "abuse",
+    "hate",
+    "insult",
+    "slur",
+    "anti-",
+)
+
+
+def is_content_allowed(feed_type: str | None, text: str | None) -> tuple[bool, str]:
+    """
+    Returns (is_allowed, reason).
+    Checks title/query against selected feed category and offensive terms.
+    """
+    if not text or not feed_type or feed_type not in FEED_OPTIONS:
+        return True, ""
+
+    lowered = re.sub(r"\s+", " ", text.lower()).strip()
+
+    for bad_word in _GENERAL_OFFENSIVE_WORDS:
+        if bad_word in lowered:
+            return False, f"Blocked by {feed_type} feed content filter."
+
+    for blocked in _BLOCKED_KEYWORDS_BY_FEED.get(feed_type, ()):
+        pattern = r"\b" + re.escape(blocked) + r"\b"
+        if re.search(pattern, lowered):
+            return (
+                False,
+                f"This content does not match the selected **{feed_type}** feed.",
+            )
+
+    return True, ""
 
 
 async def _set_feed_safe(chat_id: int, feed_type: str) -> str:
@@ -48,23 +283,18 @@ async def get_explicit_group_feed(chat_id: int) -> str | None:
 
 
 def _feed_keyboard(chat_id: int) -> types.InlineKeyboardMarkup:
-    return types.InlineKeyboardMarkup(
-        [
+    rows: list[list[types.InlineKeyboardButton]] = []
+    for i in range(0, len(FEED_OPTIONS), 2):
+        pair = FEED_OPTIONS[i : i + 2]
+        rows.append(
             [
                 types.InlineKeyboardButton(
-                    "Religious", callback_data=f"feedset:{chat_id}:Religious"
-                ),
-                types.InlineKeyboardButton(
-                    "Normal", callback_data=f"feedset:{chat_id}:Normal"
-                ),
-            ],
-            [
-                types.InlineKeyboardButton(
-                    "VIP", callback_data=f"feedset:{chat_id}:VIP"
-                ),
-            ],
-        ]
-    )
+                    opt, callback_data=f"feedset:{chat_id}:{opt}"
+                )
+                for opt in pair
+            ]
+        )
+    return types.InlineKeyboardMarkup(rows)
 
 
 async def send_dm_feed_prompt(
@@ -87,7 +317,7 @@ async def send_dm_feed_prompt(
     )
     body = (
         reason_text
-        or "Feed is not selected for this group. Please choose Religious, Normal, or VIP in DM using the button below."
+        or "Feed is not selected for this group. Please choose a feed in DM using the button below."
     )
     await chat_message.reply_text(
         body,
@@ -106,7 +336,7 @@ async def require_group_feed(client: app.__class__, message: types.Message) -> b
     await send_dm_feed_prompt(
         client,
         message,
-        reason_text="Please select a feed (Religious, Normal, or VIP) in DM first. The bot will not work in this group until a feed is selected.",
+        reason_text="Please select a feed in DM first. The bot will not work or play in this group until a feed is selected.",
     )
     return False
 
@@ -121,14 +351,20 @@ async def feed_command(client: app.__class__, message: types.Message):
             enums.ChatMemberStatus.ADMINISTRATOR,
             enums.ChatMemberStatus.OWNER,
         ):
-            return await message.reply_text("Only group admins can select or change the feed.")
+            return await message.reply_text(
+                "Only group admins can select or change the feed."
+            )
     except Exception:
         return await message.reply_text("Unable to verify group admin status.")
 
     await send_dm_feed_prompt(client, message)
 
 
-@app.on_callback_query(filters.regex(r"^feedset:(-?\d+):(Religious|Normal|VIP)$"))
+@app.on_callback_query(
+    filters.regex(
+        r"^feedset:(-?\d+):(Hindu|Muslim|Christian|Sikh|Buddhist|Jain|Parsi|Other)$"
+    )
+)
 async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
     _, raw_chat_id, feed_choice = query.data.split(":", 2)
     target_chat_id = int(raw_chat_id)
@@ -143,7 +379,9 @@ async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
                 "Only group admins can select or change the feed.", show_alert=True
             )
     except Exception:
-        return await query.answer("Unable to verify group admin status.", show_alert=True)
+        return await query.answer(
+            "Unable to verify group admin status.", show_alert=True
+        )
 
     await _set_feed_safe(target_chat_id, feed_choice)
     await query.message.edit_text(f"Feed set to **{feed_choice}**.")
