@@ -7,19 +7,34 @@ from KartikMusic import app, db
 FEED_OPTIONS = ("Religious", "Normal", "VIP")
 
 
-async def _set_feed_safe(chat_id: int, feed_type: str) -> None:
+async def _set_feed_safe(chat_id: int, feed_type: str) -> str:
     setter = getattr(db, "set_group_feed", None)
     if callable(setter):
-        await setter(chat_id, feed_type)
+        res = await setter(chat_id, feed_type)
+        if res in FEED_OPTIONS:
+            return res
+    return feed_type
 
 
-async def _get_feed_safe(chat_id: int) -> str:
-    getter = getattr(db, "get_group_feed", None)
-    if callable(getter):
-        feed = await getter(chat_id)
-        if feed in FEED_OPTIONS:
-            return feed
-    return "Normal"
+async def get_explicit_group_feed(chat_id: int) -> str | None:
+    if hasattr(db, "group_feed") and chat_id in db.group_feed:
+        val = db.group_feed[chat_id]
+        if val in FEED_OPTIONS:
+            return val
+
+    chatsdb = getattr(db, "chatsdb", None)
+    if chatsdb is not None:
+        try:
+            doc = await chatsdb.find_one({"_id": chat_id})
+            feed = doc.get("feed") if doc else None
+            if feed in FEED_OPTIONS:
+                if hasattr(db, "group_feed"):
+                    db.group_feed[chat_id] = feed
+                return feed
+        except Exception:
+            pass
+
+    return None
 
 
 def _feed_keyboard(chat_id: int) -> types.InlineKeyboardMarkup:
@@ -42,8 +57,10 @@ def _feed_keyboard(chat_id: int) -> types.InlineKeyboardMarkup:
     )
 
 
-async def send_dm_feed_prompt(client: app.__class__, chat_message: types.Message) -> None:
-    me = await client.get_me()
+async def send_dm_feed_prompt(
+    client: app.__class__, chat_message: types.Message, reason_text: str | None = None
+) -> None:
+    me = app.me or await client.get_me()
     bot_username = client.username or me.username
     if not bot_username:
         return
@@ -58,11 +75,32 @@ async def send_dm_feed_prompt(client: app.__class__, chat_message: types.Message
             ]
         ]
     )
+    body = (
+        reason_text
+        or "Please select a content feed (Religious, Normal, or VIP) for this group using the button below to open DM. Any group admin can choose or change it."
+    )
     await chat_message.reply_text(
-        "Please select a content feed (Religious, Normal, or VIP) for this group using the button below to open DM.",
+        body,
         reply_markup=prompt_btn,
         quote=True,
     )
+
+
+async def require_group_feed(client: app.__class__, message: types.Message) -> bool:
+    """Returns True if a feed is configured for the group; otherwise prompts admins and returns False."""
+    if not message.chat or message.chat.type == enums.ChatType.PRIVATE:
+        return True
+
+    selected = await get_explicit_group_feed(message.chat.id)
+    if selected in FEED_OPTIONS:
+        return True
+
+    await send_dm_feed_prompt(
+        client,
+        message,
+        reason_text="Feed is not selected for this group yet. The bot will not play until a group admin selects Religious, Normal, or VIP in DM.",
+    )
+    return False
 
 
 @app.on_message(filters.command(["feed", "setfeed"]) & filters.group & ~app.bl_users)
@@ -75,9 +113,9 @@ async def feed_command(client: app.__class__, message: types.Message):
             enums.ChatMemberStatus.ADMINISTRATOR,
             enums.ChatMemberStatus.OWNER,
         ):
-            return await message.reply_text("Only group admins can change the feed.")
+            return await message.reply_text("Only group admins can select or change the feed.")
     except Exception:
-        return
+        return await message.reply_text("Unable to verify group admin status.")
 
     await send_dm_feed_prompt(client, message)
 
@@ -94,17 +132,17 @@ async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
             enums.ChatMemberStatus.OWNER,
         ):
             return await query.answer(
-                "Only group admins can change the feed.", show_alert=True
+                "Only group admins can select or change the feed.", show_alert=True
             )
     except Exception:
         return await query.answer("Unable to verify group admin status.", show_alert=True)
 
     await _set_feed_safe(target_chat_id, feed_choice)
-    await query.message.edit_text(f"Feed set to **{feed_choice}**.")
+    await query.message.edit_text(f"Group feed has been set to **{feed_choice}**.")
     try:
         await client.send_message(
             target_chat_id,
-            f"Group feed has been updated to **{feed_choice}**.",
+            f"Group content feed has been set to **{feed_choice}**.",
         )
     except Exception:
         pass
