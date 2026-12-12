@@ -13,6 +13,16 @@ async def _set_feed_safe(chat_id: int, feed_type: str) -> str:
         res = await setter(chat_id, feed_type)
         if res in FEED_OPTIONS:
             return res
+    if hasattr(db, "group_feed"):
+        db.group_feed[chat_id] = feed_type
+    chatsdb = getattr(db, "chatsdb", None)
+    if chatsdb is not None:
+        try:
+            await chatsdb.update_one(
+                {"_id": chat_id}, {"$set": {"feed": feed_type}}, upsert=True
+            )
+        except Exception:
+            pass
     return feed_type
 
 
@@ -77,7 +87,7 @@ async def send_dm_feed_prompt(
     )
     body = (
         reason_text
-        or "Please select a content feed (Religious, Normal, or VIP) for this group using the button below to open DM. Any group admin can choose or change it."
+        or "Feed is not selected for this group. Please choose Religious, Normal, or VIP in DM using the button below."
     )
     await chat_message.reply_text(
         body,
@@ -87,7 +97,6 @@ async def send_dm_feed_prompt(
 
 
 async def require_group_feed(client: app.__class__, message: types.Message) -> bool:
-    """Returns True if a feed is configured for the group; otherwise prompts admins and returns False."""
     if not message.chat or message.chat.type == enums.ChatType.PRIVATE:
         return True
 
@@ -98,7 +107,7 @@ async def require_group_feed(client: app.__class__, message: types.Message) -> b
     await send_dm_feed_prompt(
         client,
         message,
-        reason_text="Feed is not selected for this group yet. The bot will not play until a group admin selects Religious, Normal, or VIP in DM.",
+        reason_text="Please select a feed (Religious, Normal, or VIP) in DM first. The bot will not work in this group until a feed is selected.",
     )
     return False
 
@@ -138,11 +147,11 @@ async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
         return await query.answer("Unable to verify group admin status.", show_alert=True)
 
     await _set_feed_safe(target_chat_id, feed_choice)
-    await query.message.edit_text(f"Group feed has been set to **{feed_choice}**.")
+    await query.message.edit_text(f"Feed set to **{feed_choice}**.")
     try:
         await client.send_message(
             target_chat_id,
-            f"Group content feed has been set to **{feed_choice}**.",
+            f"Feed set to **{feed_choice}**. The bot is now active for this group.",
         )
     except Exception:
         pass
