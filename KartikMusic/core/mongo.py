@@ -7,9 +7,16 @@ from pymongo import AsyncMongoClient
 
 from KartikMusic import config, logger, userbot
 
-VALID_FEEDS = ("Religious", "Normal", "VIP")
-
-
+VALID_FEEDS = (
+    "Hindu",
+    "Muslim",
+    "Christian",
+    "Sikh",
+    "Buddhist",
+    "Jain",
+    "Parsi",
+    "Other",
+)
 class MongoDB:
     def __init__(self):
         """
@@ -96,7 +103,7 @@ class MongoDB:
 
     # FEED METHODS (Group-only state, no user info stored)
     async def set_group_feed(self, chat_id: int, feed_type: str) -> str:
-        normalized = feed_type if feed_type in VALID_FEEDS else "Normal"
+        normalized = feed_type if feed_type in VALID_FEEDS else "Other"
         self.group_feed[chat_id] = normalized
         await self.chatsdb.update_one(
             {"_id": chat_id},
@@ -105,12 +112,17 @@ class MongoDB:
         )
         return normalized
 
-    async def get_group_feed(self, chat_id: int) -> str:
-        if chat_id not in self.group_feed:
-            doc = await self.chatsdb.find_one({"_id": chat_id})
-            feed = doc.get("feed") if doc else None
-            self.group_feed[chat_id] = feed if feed in VALID_FEEDS else "Normal"
-        return self.group_feed[chat_id]
+    async def get_group_feed(self, chat_id: int) -> str | None:
+        if chat_id in self.group_feed:
+            val = self.group_feed[chat_id]
+            return val if val in VALID_FEEDS else None
+
+        doc = await self.chatsdb.find_one({"_id": chat_id})
+        feed = doc.get("feed") if doc else None
+        if feed in VALID_FEEDS:
+            self.group_feed[chat_id] = feed
+            return feed
+        return None
 
     # AUTH METHODS
     async def _get_auth(self, chat_id: int) -> set[int]:
@@ -312,7 +324,7 @@ class MongoDB:
             upsert=True,
         )
 
-    # AUTOPLAY METHODS
+    # AUTOPLAY METHODS (Default OFF unless explicitly enabled)
     async def get_autoplay(self, chat_id: int) -> bool:
         if chat_id not in self.autoplay:
             doc = await self.chatsdb.find_one({"_id": chat_id})
