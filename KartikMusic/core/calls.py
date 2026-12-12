@@ -577,6 +577,12 @@ class TgCall(PyTgCalls):
                 media = None
 
             if not media:
+                if not await db.get_autoplay(chat_id):
+                    await self._safe_send_message(
+                        chat_id=chat_id, text=_lang["queue_finished"]
+                    )
+                    return
+
                 is_video = getattr(current, "video", False) if current else False
                 msg = await self._safe_send_message(
                     chat_id,
