@@ -229,14 +229,14 @@ def is_content_allowed(feed_type: str | None, text: str | None) -> tuple[bool, s
 
     for bad_word in _GENERAL_OFFENSIVE_WORDS:
         if bad_word in lowered:
-            return False, f"Blocked by {feed_type} feed content filter."
+            return False, f"Blocked by <b>{feed_type}</b> feed content filter."
 
     for blocked in _BLOCKED_KEYWORDS_BY_FEED.get(feed_type, ()):
         pattern = r"\b" + re.escape(blocked) + r"\b"
         if re.search(pattern, lowered):
             return (
                 False,
-                f"This content does not match the selected **{feed_type}** feed.",
+                f"This content does not match the selected <b>{feed_type}</b> feed.",
             )
 
     return True, ""
@@ -384,11 +384,11 @@ async def on_feed_selected(client: app.__class__, query: types.CallbackQuery):
         )
 
     await _set_feed_safe(target_chat_id, feed_choice)
-    await query.message.edit_text(f"Feed set to **{feed_choice}**.")
+    await query.message.edit_text(f"Feed set to <b>{feed_choice}</b>.")
     try:
         await client.send_message(
             target_chat_id,
-            f"Feed set to **{feed_choice}**. The bot is now active for this group.",
+            f"Feed set to <b>{feed_choice}</b>. The bot is now active for this group.",
         )
     except Exception:
         pass
