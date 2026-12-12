@@ -1,6 +1,5 @@
 # All rights reserved.
 
-
 import asyncio
 
 from pyrogram import enums, errors, filters, types
@@ -33,13 +32,13 @@ async def _collect_all_known_chat_ids() -> list[int]:
 @app.on_message(filters.command(["livegroups", "scanlist"]) & app.sudoers)
 async def _live_groups(_, message: types.Message):
     status_msg = await message.reply_text(
-        "🔍 Telegram par live check kar raha hoon ke bot kin-kin groups mein maujood hai..."
+        "Scanning Telegram to check which groups the bot is currently in..."
     )
 
     candidate_ids = await _collect_all_known_chat_ids()
     if not candidate_ids:
         return await status_msg.edit_text(
-            "ℹ️ Koi chat ID nahi mili. Jis group mein bot add hai wahan ek baar koi command (jaise /ping) chalayein."
+            "No chat IDs found. Run a command in a group where the bot is added first."
         )
 
     me = app.me or await app.get_me()
@@ -78,13 +77,13 @@ async def _live_groups(_, message: types.Message):
 
     if not active_chats:
         return await status_msg.edit_text(
-            f"ℹ️ Live check poora hua: <b>0</b> active groups mile (Dead/Invalid: <b>{len(dead_ids)}</b>)."
+            f"Scan complete: <b>0</b> active groups found (Dead/Invalid: <b>{len(dead_ids)}</b>)."
         )
 
     header = (
-        f"📋 <b>Live Active Groups ({len(active_chats)})</b>\n"
-        f"❌ <b>Dead/Left IDs:</b> <code>{len(dead_ids)}</code> "
-        f"(saaf karne ke liye <code>/cleanchats</code> bhejein)\n\n"
+        f"<b>Live Active Groups ({len(active_chats)})</b>\n"
+        f"<b>Dead/Left IDs:</b> <code>{len(dead_ids)}</code> "
+        f"(use <code>/cleanchats</code> to remove them)\n\n"
     )
 
     lines: list[str] = []
@@ -119,7 +118,7 @@ async def _live_groups(_, message: types.Message):
 
 @app.on_message(filters.command(["cleanchats"]) & app.sudoers)
 async def _clean_dead_chats(_, message: types.Message):
-    status_msg = await message.reply_text("🧹 Dead/Invalid groups clean kar raha hoon...")
+    status_msg = await message.reply_text("Cleaning dead/invalid groups...")
     candidate_ids = await _collect_all_known_chat_ids()
     me = app.me or await app.get_me()
     removed = 0
@@ -149,7 +148,7 @@ async def _clean_dead_chats(_, message: types.Message):
         await asyncio.sleep(0.15)
 
     await status_msg.edit_text(
-        f"✅ Cleanup complete: <b>{removed}</b> dead/invalid group IDs database se hata di gayi hain."
+        f"Cleanup complete: <b>{removed}</b> dead/invalid group IDs removed from the database."
     )
 
 
@@ -157,7 +156,7 @@ async def _clean_dead_chats(_, message: types.Message):
 async def _leave_chat(_, message: types.Message):
     if len(message.command) < 2:
         return await message.reply_text(
-            "Istemaal: <code>/leavechat -100xxxxxxxxxx</code>"
+            "Usage: <code>/leavechat -100xxxxxxxxxx</code>"
         )
 
     raw_id = message.command[1].strip()
@@ -165,7 +164,7 @@ async def _leave_chat(_, message: types.Message):
         target_id = int(raw_id)
     except ValueError:
         return await message.reply_text(
-            "❌ Sahi numeric Chat ID dein (jaise <code>-1001234567890</code>)."
+            "Please provide a valid numeric Chat ID (for example: <code>-1001234567890</code>)."
         )
 
     chat_title = f"<code>{target_id}</code>"
@@ -182,7 +181,7 @@ async def _leave_chat(_, message: types.Message):
         pass
     except Exception as ex:
         return await message.reply_text(
-            f"⚠️ Chat {chat_title} se leave karne mein error aaya:\n"
+            f"Failed to leave chat {chat_title}:\n"
             f"<code>{type(ex).__name__}: {ex}</code>"
         )
 
@@ -192,5 +191,5 @@ async def _leave_chat(_, message: types.Message):
         pass
 
     await message.reply_text(
-        f"✅ Bot ko {chat_title} se remove/leave kar diya gaya hai."
+        f"Bot has left and removed {chat_title}."
     )
