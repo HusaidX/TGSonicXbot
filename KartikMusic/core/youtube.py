@@ -1,6 +1,5 @@
 # All rights reserved.
 
-
 import asyncio
 import os
 import random
@@ -28,6 +27,10 @@ DEFAULT_API_URL = API_URL
 DEFAULT_API_KEY = API_KEY
 CHUNK_SIZE = 65536  # 64 KB for fast initial buffering without overloading server
 
+SEARCH_RACE_TIMEOUT = 2.5
+FAST_API_TIMEOUT = 2.2
+FAST_YTDLP_TIMEOUT = 4.5
+
 VIDEO_ID_REGEX = [
     re.compile(
         r"(?:youtube\.com/(?:watch\?v=|embed/|shorts/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})",
@@ -38,7 +41,10 @@ VIDEO_ID_REGEX = [
 
 YT_API_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
 YT_CLIENT_VER = "2.20250101.01.00"
-DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+)
 
 YT_PROFILES = [
     {
@@ -60,14 +66,20 @@ YT_PROFILES = [
         "clientVersion": "7.20250101.00.00",
         "clientId": "7",
         "origin": "https://www.youtube.com",
-        "userAgent": "Mozilla/5.0 (SmartHub; SMART-TV; U; Linux/SmartTV) AppleWebKit/537.42 (KHTML, like Gecko) SmartTV Safari/537.42",
+        "userAgent": (
+            "Mozilla/5.0 (SmartHub; SMART-TV; U; Linux/SmartTV) AppleWebKit/537.42 "
+            "(KHTML, like Gecko) SmartTV Safari/537.42"
+        ),
     },
     {
         "clientName": "MWEB",
         "clientVersion": "2.20250101.01.00",
         "clientId": "2",
         "origin": "https://m.youtube.com",
-        "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1",
+        "userAgent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1"
+        ),
     },
 ]
 
@@ -97,7 +109,7 @@ def _safe_search_ytdlp(
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 4,
+        "socket_timeout": 3,
         "extractor_args": {"youtube": {"player_client": ["mweb", "android"]}},
     }
     if cookie_file and os.path.exists(cookie_file):
@@ -152,8 +164,8 @@ def _extract_direct_stream_ytdlp(
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 8,
-        "extractor_args": {"youtube": {"player_client": ["mweb", "android", "tv"]}},
+        "socket_timeout": 4,
+        "extractor_args": {"youtube": {"player_client": ["mweb", "android"]}},
     }
     if cookie_file and os.path.exists(cookie_file):
         ydl_opts["cookiefile"] = cookie_file
@@ -178,10 +190,8 @@ async def download_assistant(query: str, dl_type: str) -> str:
     safe_query = urllib.parse.quote(query)
     ext = "mp3" if dl_type == "audio" else "mp4"
     if API_KEY:
-        url = f"{API_URL}/downloads/{API_KEY}/{safe_query}.{ext}"
-    else:
-        url = f"{API_URL}/downloads/stream?query={safe_query}&dl_type={dl_type}"
-    return url
+        return f"{API_URL}/downloads/{API_KEY}/{safe_query}.{ext}"
+    return f"{API_URL}/downloads/stream?query={safe_query}&dl_type={dl_type}"
 
 
 class YouTube:
@@ -328,7 +338,9 @@ class YouTube:
     async def get_client(self):
         if self._client is None or self._client.closed:
             self._client = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=120.0, connect=6.0, sock_connect=6.0)
+                timeout=aiohttp.ClientTimeout(
+                    total=60.0, connect=4.0, sock_connect=4.0
+                )
             )
         return self._client
 
@@ -371,7 +383,7 @@ class YouTube:
         return self.cookies
 
     def get_cookies(self) -> str | None:
-        """Rotate through available cookies (e.g., 2 cookies) cleanly."""
+        """Rotate through available cookies cleanly."""
         cookies = self._ensure_cookies_loaded()
         if not cookies:
             return None
@@ -392,7 +404,7 @@ class YouTube:
                 except Exception:
                     pass
         async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=15.0)
+            timeout=aiohttp.ClientTimeout(total=12.0)
         ) as session:
             for idx, url in enumerate(urls):
                 if not url:
@@ -477,6 +489,81 @@ class YouTube:
     ) -> str | None:
         return await self.download(video_id, video=video, *args, **kwargs)
 
+    async def _search_via_api(
+        self, query: str, m_id: int, video: bool
+    ) -> Track | None:
+        client = await self.get_client()
+        params = self._get_params({"query": query, "limit": 1})
+        async with client.get(
+            f"{self.api_url}/search",
+            params=params,
+            timeout=aiohttp.ClientTimeout(total=FAST_API_TIMEOUT),
+        ) as response:
+            if response.status != 200:
+                return None
+            result_data = await response.json()
+            result = result_data.get("result")
+            if not result:
+                return None
+            data = result[0]
+            thumbs = data.get("thumbnails") or [{}]
+            raw_thumb = thumbs[-1].get("url") or ""
+            return Track(
+                id=data.get("id"),
+                channel_name=data.get("channel", {}).get("name"),
+                duration=data.get("duration"),
+                duration_sec=utils.to_seconds(data.get("duration")),
+                message_id=m_id,
+                title=(data.get("title") or "Track")[:25],
+                thumbnail=raw_thumb.split("?")[0],
+                url=data.get("link"),
+                view_count=data.get("viewCount", {}).get("short"),
+                video=video,
+            )
+
+    async def _search_via_innertube(
+        self, query: str, m_id: int, video: bool
+    ) -> Track | None:
+        it_results = await self._innertube_search(query, limit=1)
+        if not it_results:
+            return None
+        data = it_results[0]
+        return Track(
+            id=data.get("id"),
+            channel_name=data.get("channel"),
+            duration=data.get("duration"),
+            duration_sec=data.get("duration_sec", 0),
+            message_id=m_id,
+            title=(data.get("title") or "Track")[:25],
+            thumbnail=data.get("thumbnail"),
+            url=data.get("url"),
+            view_count="",
+            video=video,
+        )
+
+    async def _search_via_videos_search(
+        self, query: str, m_id: int, video: bool
+    ) -> Track | None:
+        _search = VideosSearch(query, limit=1, with_live=False)
+        results = await asyncio.wait_for(_search.next(), timeout=FAST_API_TIMEOUT)
+        if not results or not results.get("result"):
+            return None
+        data = results["result"][0]
+        thumbs = data.get("thumbnails") or [{}]
+        raw_thumb = thumbs[-1].get("url") or ""
+        return Track(
+            id=data.get("id"),
+            channel_name=data.get("channel", {}).get("name"),
+            duration=data.get("duration"),
+            duration_sec=utils.to_seconds(data.get("duration")),
+            message_id=m_id,
+            title=(data.get("title") or "Track")[:25],
+            thumbnail=raw_thumb.split("?")[0],
+            url=data.get("link"),
+            view_count=data.get("viewCount", {}).get("short"),
+            video=video,
+        )
+
     async def search(self, query: str, m_id: int, video: bool = False) -> Track | None:
         cache_key = f"{query.strip().lower()}_{int(video)}"
         now = time.time()
@@ -531,7 +618,7 @@ class YouTube:
                 async with client.get(
                     f"{self.api_url}/details",
                     params=params,
-                    timeout=aiohttp.ClientTimeout(total=4),
+                    timeout=aiohttp.ClientTimeout(total=3.0),
                 ) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -591,93 +678,47 @@ class YouTube:
             except Exception as e:
                 logger.debug(f"Error fetching details for {query}: {e}")
 
-        # 1. Fast API search (short timeout so slow API never stalls search)
-        params = self._get_params({"query": query, "limit": 1})
+        # Race fast search providers concurrently so the quickest one wins immediately
+        race_tasks = [
+            asyncio.create_task(self._search_via_innertube(query, m_id, video)),
+            asyncio.create_task(self._search_via_api(query, m_id, video)),
+            asyncio.create_task(self._search_via_videos_search(query, m_id, video)),
+        ]
         try:
-            async with client.get(
-                f"{self.api_url}/search",
-                params=params,
-                timeout=aiohttp.ClientTimeout(total=3),
-            ) as response:
-                if response.status == 200:
-                    result_data = await response.json()
-                    result = result_data.get("result")
-                    if result:
-                        data = result[0]
-                        return _store_and_return(
-                            Track(
-                                id=data.get("id"),
-                                channel_name=data.get("channel", {}).get("name"),
-                                duration=data.get("duration"),
-                                duration_sec=utils.to_seconds(data.get("duration")),
-                                message_id=m_id,
-                                title=data.get("title")[:25],
-                                thumbnail=data.get("thumbnails", [{}])[-1]
-                                .get("url")
-                                .split("?")[0],
-                                url=data.get("link"),
-                                view_count=data.get("viewCount", {}).get("short"),
-                                video=video,
-                            )
-                        )
-        except Exception as e:
-            logger.debug(f"Fast API search skipped/timed out: {e}")
-
-        # 2. Fast InnerTube search
-        try:
-            it_results = await self._innertube_search(query, limit=1)
-            if it_results:
-                data = it_results[0]
-                return _store_and_return(
-                    Track(
-                        id=data.get("id"),
-                        channel_name=data.get("channel"),
-                        duration=data.get("duration"),
-                        duration_sec=data.get("duration_sec", 0),
-                        message_id=m_id,
-                        title=data.get("title")[:25],
-                        thumbnail=data.get("thumbnail"),
-                        url=data.get("url"),
-                        view_count="",
-                        video=video,
-                    )
+            pending = set(race_tasks)
+            deadline = time.monotonic() + SEARCH_RACE_TIMEOUT
+            while pending:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                done, pending = await asyncio.wait(
+                    pending, timeout=rem, return_when=asyncio.FIRST_COMPLETED
                 )
-        except Exception:
-            pass
+                for finished in done:
+                    try:
+                        trk = finished.result()
+                        if trk and trk.id:
+                            for p in pending:
+                                p.cancel()
+                            return _store_and_return(trk)
+                    except Exception:
+                        pass
+        finally:
+            for t in race_tasks:
+                if not t.done():
+                    t.cancel()
 
-        # 3. VideosSearch fallback
-        try:
-            _search = VideosSearch(query, limit=1, with_live=False)
-            results = await asyncio.wait_for(_search.next(), timeout=3.5)
-            if results and results["result"]:
-                data = results["result"][0]
-                return _store_and_return(
-                    Track(
-                        id=data.get("id"),
-                        channel_name=data.get("channel", {}).get("name"),
-                        duration=data.get("duration"),
-                        duration_sec=utils.to_seconds(data.get("duration")),
-                        message_id=m_id,
-                        title=data.get("title")[:25],
-                        thumbnail=data.get("thumbnails", [{}])[-1]
-                        .get("url")
-                        .split("?")[0],
-                        url=data.get("link"),
-                        view_count=data.get("viewCount", {}).get("short"),
-                        video=video,
-                    )
-                )
-        except Exception:
-            pass
-
-        # 4. yt-dlp flat search with rotated cookies
+        # Fast yt-dlp flat search fallback with rotated cookies
         try:
             cookie_file = self.get_cookies()
-            res_local = await asyncio.to_thread(
-                _safe_search_ytdlp, query, cookie_file
+            res_local = await asyncio.wait_for(
+                asyncio.to_thread(_safe_search_ytdlp, query, cookie_file),
+                timeout=FAST_YTDLP_TIMEOUT,
             )
             if res_local and res_local.get("result"):
                 data = res_local["result"][0]
+                thumbs = data.get("thumbnails") or [{}]
+                raw_thumb = thumbs[-1].get("url") or ""
                 return _store_and_return(
                     Track(
                         id=data.get("id"),
@@ -685,10 +726,8 @@ class YouTube:
                         duration=data.get("duration"),
                         duration_sec=utils.to_seconds(data.get("duration")),
                         message_id=m_id,
-                        title=data.get("title")[:25],
-                        thumbnail=data.get("thumbnails", [{}])[-1]
-                        .get("url")
-                        .split("?")[0],
+                        title=(data.get("title") or "Track")[:25],
+                        thumbnail=raw_thumb.split("?")[0],
                         url=data.get("link"),
                         view_count="",
                         video=video,
@@ -709,7 +748,7 @@ class YouTube:
             async with client.get(
                 f"{self.api_url}/playlist",
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=6),
+                timeout=aiohttp.ClientTimeout(total=4.5),
             ) as response:
                 if response.status == 200:
                     data = await response.json()
@@ -753,7 +792,7 @@ class YouTube:
 
         tracks = []
         try:
-            plist = await Playlist.get(url)
+            plist = await asyncio.wait_for(Playlist.get(url), timeout=5.0)
             for data in plist["videos"][:limit]:
                 track = Track(
                     id=data.get("id"),
@@ -803,7 +842,7 @@ class YouTube:
             async with client.get(
                 f"{self.api_url}/download",
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=6),
+                timeout=aiohttp.ClientTimeout(total=4.0),
             ):
                 return True
         except Exception as e:
@@ -841,7 +880,7 @@ class YouTube:
                     url,
                     json=payload,
                     headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=3),
+                    timeout=aiohttp.ClientTimeout(total=FAST_API_TIMEOUT),
                 ) as resp:
                     if resp.status != 200:
                         continue
@@ -930,7 +969,7 @@ class YouTube:
                     url,
                     json=payload,
                     headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=3.5),
+                    timeout=aiohttp.ClientTimeout(total=2.5),
                 ) as resp:
                     if resp.status != 200:
                         continue
@@ -1117,7 +1156,6 @@ class YouTube:
         url = actual_id if is_url else (self.base + actual_id)
         dl_type = "video" if video else "audio"
 
-        # Fast path: return stream URL immediately without blocking on full download/chunk read
         if self.api_key:
             safe_query = urllib.parse.quote(
                 url if is_url else f"youtube.com/{actual_id}"
@@ -1129,18 +1167,22 @@ class YouTube:
         else:
             api_stream_url = await download_assistant(url, dl_type)
 
-        # Background warm-up without delaying stream start
         asyncio.create_task(self.prefetch(url, video=video))
 
-        # For long/direct stream reliability, also prepare cookie-backed direct stream URL fallback
         cookies = self.get_all_cookies()
         if cookies:
             for cookie_file in cookies:
-                direct_url = await asyncio.to_thread(
-                    _extract_direct_stream_ytdlp, url, video, cookie_file
-                )
-                if direct_url:
-                    return direct_url
+                try:
+                    direct_url = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            _extract_direct_stream_ytdlp, url, video, cookie_file
+                        ),
+                        timeout=FAST_YTDLP_TIMEOUT,
+                    )
+                    if direct_url:
+                        return direct_url
+                except Exception:
+                    continue
 
         return api_stream_url
 
