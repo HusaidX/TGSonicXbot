@@ -10,14 +10,41 @@ from pyrogram import enums, errors, filters, types
 from KartikMusic import Kartik, app, db, lang, queue, tg, yt
 from KartikMusic.helpers import admin_check, buttons, can_manage_vc
 
-EXTRA_COMMANDS_HELP = (
-    "<b>Feed & Group Management Commands</b>\n"
-    "• <code>/feed</code> or <code>/setfeed</code> — Select or change the group feed (Religious, Normal, VIP) via DM buttons. Any group admin can update it.\n"
-    "• <code>/sync</code> — Ping and refresh saved groups from the Logs Group before broadcasting.\n"
-    "• <code>/livegroups</code> — Scan and list active groups where the bot is currently present.\n"
-    "• <code>/cleanchats</code> — Remove dead or invalid group IDs from the database.\n"
-    "• <code>/leavechat &lt;chat_id&gt;</code> — Leave a specific group and remove it from the database."
+FEED_ADMIN_HELP_TEXT = (
+    "<b>Feed & Group Commands</b>\n\n"
+    "• <code>/feed</code> — Select feed in DM via buttons (Religious, Normal, VIP)\n"
+    "• <code>/setfeed</code> — Open DM feed selection buttons for group admins\n"
+    "• <code>/sync</code> — Sync and refresh saved groups from Logs Group\n"
+    "• <code>/livegroups</code> — List active groups where the bot is present\n"
+    "• <code>/cleanchats</code> — Remove dead or invalid chat IDs from DB\n"
+    "• <code>/leavechat &lt;chat_id&gt;</code> — Leave a group and remove it from DB"
 )
+
+
+def _attach_feed_help_button(
+    markup: types.InlineKeyboardMarkup | None,
+) -> types.InlineKeyboardMarkup | None:
+    if not markup or not getattr(markup, "inline_keyboard", None):
+        return markup
+
+    rows = [list(row) for row in markup.inline_keyboard]
+    already_present = any(
+        btn.callback_data == "help feed_admin"
+        for row in rows
+        for btn in row
+        if getattr(btn, "callback_data", None)
+    )
+    if already_present:
+        return markup
+
+    feed_btn = types.InlineKeyboardButton(
+        "Feed & Admin", callback_data="help feed_admin"
+    )
+    if rows:
+        rows.insert(0, [feed_btn])
+    else:
+        rows.append([feed_btn])
+    return types.InlineKeyboardMarkup(rows)
 
 
 @app.on_callback_query(filters.regex("cancel_dl") & ~app.bl_users)
@@ -222,8 +249,8 @@ async def _controls(_, query: types.CallbackQuery):
 async def _help(_, query: types.CallbackQuery):
     data = query.data.split()
     if len(data) == 1:
-        _text = f"{query.lang['help_menu']}\n\n{EXTRA_COMMANDS_HELP}"
-        _key = buttons.help_markup(query.lang)
+        _text = query.lang["help_menu"]
+        _key = _attach_feed_help_button(buttons.help_markup(query.lang))
     elif data[1] == "home":
         private = query.message.chat.type == enums.ChatType.PRIVATE
         _text = (
@@ -233,22 +260,20 @@ async def _help(_, query: types.CallbackQuery):
         )
         _key = buttons.start_key(query.lang, private)
     elif data[1] == "back":
-        _text = f"{query.lang['help_menu']}\n\n{EXTRA_COMMANDS_HELP}"
-        _key = buttons.help_markup(query.lang)
+        _text = query.lang["help_menu"]
+        _key = _attach_feed_help_button(buttons.help_markup(query.lang))
     elif data[1] == "close":
         try:
             await query.message.delete()
             return await query.message.reply_to_message.delete()
         except Exception:
             return
+    elif data[1] == "feed_admin":
+        _text = FEED_ADMIN_HELP_TEXT
+        _key = _attach_feed_help_button(buttons.help_markup(query.lang, True))
     else:
-        base_help = query.lang.get(f"help_{data[1]}", "")
-        _text = (
-            f"{base_help}\n\n{EXTRA_COMMANDS_HELP}"
-            if base_help
-            else EXTRA_COMMANDS_HELP
-        )
-        _key = buttons.help_markup(query.lang, True)
+        _text = query.lang.get(f"help_{data[1]}", FEED_ADMIN_HELP_TEXT)
+        _key = _attach_feed_help_button(buttons.help_markup(query.lang, True))
 
     try:
         if query.message.photo or query.message.video:
