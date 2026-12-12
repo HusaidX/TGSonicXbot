@@ -8,16 +8,28 @@ from pyrogram import filters, types
 from KartikMusic import Kartik, app, config, db, lang, queue, tg, yt
 from KartikMusic.helpers import buttons, utils
 from KartikMusic.helpers._play import checkUB
-from KartikMusic.plugins.feed import require_group_feed
+from KartikMusic.plugins.feed import (
+    get_explicit_group_feed,
+    is_content_allowed,
+    require_group_feed,
+)
 
 
-def playlist_to_queue(chat_id: int, tracks: list) -> str:
+def playlist_to_queue(
+    chat_id: int, tracks: list, feed_type: str | None = None
+) -> tuple[str, int]:
     text = "<blockquote expandable>"
+    added_count = 0
     for track in tracks:
+        title = getattr(track, "title", "") or ""
+        allowed, _ = is_content_allowed(feed_type, title)
+        if not allowed:
+            continue
         pos = queue.add(chat_id, track)
+        added_count += 1
         text += f"<b>{pos}.</b> {track.title}\n"
     text = text[:1948] + "</blockquote>"
-    return text
+    return text, added_count
 
 
 @app.on_message(
@@ -38,6 +50,8 @@ async def play_hndlr(
     if not await require_group_feed(client, m):
         return
 
+    selected_feed = await get_explicit_group_feed(m.chat.id)
+
     cmd = m.command[0].lower() if m.command else "play"
     if cmd.endswith("force"):
         force = True
@@ -56,18 +70,21 @@ async def play_hndlr(
     )
 
     file = None
-    mention = m.from_user.mention
+    mention = m.from_user.mention if m.from_user else "User"
     media = tg.get_media(m.reply_to_message) if m.reply_to_message else None
     tracks = []
+    search_query_text: str | None = None
 
     if media:
         sent.lang = m.lang
         file = await tg.download(m.reply_to_message, sent)
 
     elif m3u8:
+        search_query_text = url
         file = await tg.process_m3u8(url, sent.id, video)
 
     elif url:
+        search_query_text = url
         if "playlist" in url:
             await sent.edit_text(m.lang["playlist_fetch"])
             tracks = await yt.playlist(config.PLAYLIST_LIMIT, mention, url, video)
@@ -75,6 +92,19 @@ async def play_hndlr(
             if not tracks:
                 return await sent.edit_text(m.lang["playlist_error"])
 
+            filtered_tracks = []
+            for item in tracks:
+                item_title = getattr(item, "title", "") or ""
+                ok, _ = is_content_allowed(selected_feed, item_title)
+                if ok:
+                    filtered_tracks.append(item)
+
+            if not filtered_tracks:
+                return await sent.edit_text(
+                    f"No tracks in this playlist match the selected **{selected_feed}** feed filter."
+                )
+
+            tracks = filtered_tracks
             file = tracks[0]
             tracks.remove(file)
             file.message_id = sent.id
@@ -88,6 +118,11 @@ async def play_hndlr(
 
     elif len(m.command) >= 2:
         query = " ".join(m.command[1:])
+        search_query_text = query
+        allowed_query, reason = is_content_allowed(selected_feed, query)
+        if not allowed_query:
+            return await sent.edit_text(reason)
+
         file = await yt.search(query, sent.id, video=video)
         if not file:
             return await sent.edit_text(
@@ -96,6 +131,13 @@ async def play_hndlr(
 
     if not file:
         return await sent.edit_text(m.lang["play_usage"])
+
+    track_title = getattr(file, "title", "") or ""
+    allowed_track, reason = is_content_allowed(
+        selected_feed, f"{search_query_text or ''} {track_title}".strip()
+    )
+    if not allowed_track:
+        return await sent.edit_text(reason)
 
     duration_limit = getattr(config, "DURATION_LIMIT", 0)
     if duration_limit and file.duration_sec and file.duration_sec > duration_limit:
@@ -126,18 +168,19 @@ async def play_hndlr(
                     file.url,
                     file.title,
                     file.duration,
-                    m.from_user.mention,
+                    mention,
                 ),
                 reply_markup=buttons.play_queued(
                     m.chat.id, file.id, m.lang["play_now"]
                 ),
             )
             if tracks:
-                added = playlist_to_queue(m.chat.id, tracks)
-                await app.send_message(
-                    chat_id=m.chat.id,
-                    text=m.lang["playlist_queued"].format(len(tracks)) + added,
-                )
+                added, count = playlist_to_queue(m.chat.id, tracks, selected_feed)
+                if count:
+                    await app.send_message(
+                        chat_id=m.chat.id,
+                        text=m.lang["playlist_queued"].format(count) + added,
+                    )
             return
 
     if not file.file_path:
@@ -157,8 +200,9 @@ async def play_hndlr(
 
     if not tracks:
         return
-    added = playlist_to_queue(m.chat.id, tracks)
-    await app.send_message(
-        chat_id=m.chat.id,
-        text=m.lang["playlist_queued"].format(len(tracks)) + added,
-    )
+    added, count = playlist_to_queue(m.chat.id, tracks, selected_feed)
+    if count:
+        await app.send_message(
+            chat_id=m.chat.id,
+            text=m.lang["playlist_queued"].format(count) + added,
+        )
