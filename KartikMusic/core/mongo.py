@@ -1,6 +1,5 @@
 # All rights reserved.
 
-from random import randint
 from time import time
 
 from pymongo import AsyncMongoClient
@@ -17,12 +16,14 @@ VALID_FEEDS = (
     "Parsi",
     "Other",
 )
+
+
 class MongoDB:
     def __init__(self):
         """
         Initialize the MongoDB connection.
         """
-        self.mongo = AsyncMongoClient(config.MONGO_URL, serverSelectionTimeoutMS=12500)
+        self.mongo = AsyncMongoClient(config.MONGO_URL, serverSelectionTimeoutMS=10000)
         self.db = self.mongo.Kartik
 
         self.admin_list = {}
@@ -150,40 +151,26 @@ class MongoDB:
                 {"_id": chat_id}, {"$pull": {"user_ids": user_id}}
             )
 
-    # ASSISTANT METHODS
+    # SINGLE ASSISTANT METHODS (Low RAM: 512 MB)
     async def set_assistant(self, chat_id: int) -> int:
-        num = randint(1, len(userbot.clients))
-        await self.assistantdb.update_one(
-            {"_id": chat_id},
-            {"$set": {"num": num}},
-            upsert=True,
-        )
-        self.assistant[chat_id] = num
-        return num
+        self.assistant[chat_id] = 1
+        return 1
 
     async def get_assistant(self, chat_id: int):
         from KartikMusic import Kartik
 
-        if chat_id not in self.assistant:
-            doc = await self.assistantdb.find_one({"_id": chat_id})
-            num = doc["num"] if doc else None
-
-            if not num or num > len(Kartik.clients):
-                num = await self.set_assistant(chat_id)
-            self.assistant[chat_id] = num
-
-        return Kartik.clients[self.assistant[chat_id] - 1]
+        self.assistant[chat_id] = 1
+        if getattr(Kartik, "clients", None):
+            return Kartik.clients[0]
+        return Kartik
 
     async def get_client(self, chat_id: int):
-        if chat_id not in self.assistant:
-            await self.get_assistant(chat_id)
-
-        num = self.assistant[chat_id]
-        if num > len(userbot.clients):
-            num = await self.set_assistant(chat_id)
-            self.assistant[chat_id] = num
-
-        return {1: userbot.one, 2: userbot.two, 3: userbot.three}.get(num)
+        self.assistant[chat_id] = 1
+        if getattr(userbot, "one", None) is not None:
+            return userbot.one
+        if getattr(userbot, "clients", None):
+            return userbot.clients[0]
+        return None
 
     # BLACKLIST METHODS
     async def add_blacklist(self, chat_id: int) -> None:
@@ -397,11 +384,13 @@ class MongoDB:
 
     # USER METHODS
     async def is_user(self, user_id: int) -> bool:
-        return user_id in self.users
+        if user_id in self.users:
+            return True
+        doc = await self.usersdb.find_one({"_id": user_id}, {"_id": 1})
+        return doc is not None
 
     async def add_user(self, user_id: int) -> None:
         if not await self.is_user(user_id):
-            self.users.append(user_id)
             await self.usersdb.update_one(
                 {"_id": user_id}, {"$setOnInsert": {"_id": user_id}}, upsert=True
             )
@@ -416,7 +405,7 @@ class MongoDB:
 
     async def get_users(self) -> list:
         if not self.users:
-            self.users.extend([user["_id"] async for user in self.usersdb.find()])
+            self.users.extend([user["_id"] async for user in self.usersdb.find({}, {"_id": 1}).limit(500)])
         return self.users
 
     async def migrate_coll(self) -> None:
@@ -469,7 +458,6 @@ class MongoDB:
             await self.migrate_coll()
 
         await self.get_chats()
-        await self.get_users()
         await self.get_blacklisted(True)
         await self.get_logger()
         logger.info("Database cache loaded.")
