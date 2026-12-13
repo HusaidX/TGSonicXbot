@@ -28,10 +28,11 @@ class Config:
         self.LOGGER_ID = _get_int("LOGGER_ID", 0)
         self.OWNER_ID = _get_int("OWNER_ID", 0)
 
-        self.DURATION_LIMIT = _get_int("DURATION_LIMIT", 150) * 60
+        self.DURATION_LIMIT = _get_int("DURATION_LIMIT", 180) * 60
         self.QUEUE_LIMIT = _get_int("QUEUE_LIMIT", 30)
         self.PLAYLIST_LIMIT = _get_int("PLAYLIST_LIMIT", 25)
         self.AUTO_PLAY_LIMIT = _get_int("AUTO_PLAY_LIMIT", 15)
+        self.MAX_ACTIVE_CALLS = _get_int("MAX_ACTIVE_CALLS", 5)
 
         # Single assistant session only to keep 512 MB RAM usage low
         self.SESSION1 = getenv("SESSION", None)
