@@ -63,8 +63,10 @@ FEED_QUERIES: dict[str, list[str]] = {
     ],
 }
 
-SEARCH_TIMEOUT = 10.0
-DOWNLOAD_TIMEOUT = 25.0
+# Tighter timeouts so stalled requests don't pile up in 512 MB RAM
+SEARCH_TIMEOUT = 6.0
+DOWNLOAD_TIMEOUT = 15.0
+PLAY_TIMEOUT = 18.0
 
 
 class TgCall(PyTgCalls):
@@ -229,6 +231,10 @@ class TgCall(PyTgCalls):
             return None
 
     async def _prepare_next(self, chat_id: int) -> None:
+        """
+        Low-RAM prefetch: only looks up next item when <= 10s remain,
+        avoiding early extra RAM/disk usage across multiple active groups.
+        """
         try:
             while await db.get_call(chat_id):
                 if not await db.get_autoplay(chat_id):
@@ -245,7 +251,7 @@ class TgCall(PyTgCalls):
 
                 remaining = media.duration_sec - played_sec
 
-                if remaining <= 20:
+                if remaining <= 10:
                     feed_type = await self._get_feed_type(chat_id)
                     next_media = queue.get_next(chat_id, check=True)
                     if next_media and not self._track_matches_feed(feed_type, next_media):
@@ -287,11 +293,6 @@ class TgCall(PyTgCalls):
 
                         if next_media:
                             queue.add(chat_id, next_media)
-
-                    if next_media and not next_media.file_path:
-                        next_media.file_path = await self._fast_download(
-                            next_media.id, video=next_media.video
-                        )
                     break
 
                 await asyncio.sleep(5)
@@ -334,12 +335,12 @@ class TgCall(PyTgCalls):
         client: PyTgCalls,
         chat_id: int,
         stream: types.MediaStream,
-        timeout: float = 25.0,
+        timeout: float = PLAY_TIMEOUT,
     ) -> None:
         await asyncio.wait_for(client.play(chat_id, stream), timeout=timeout)
 
     def _build_ffmpeg_params(self, media_path: str, video: bool, seek_time: int) -> str:
-        parts = ["-re"]
+        parts = ["-re", "-loglevel error"]
         if isinstance(media_path, str) and media_path.startswith(("http://", "https://")):
             parts.extend(
                 [
@@ -353,6 +354,25 @@ class TgCall(PyTgCalls):
         if not video:
             parts.append("-vn")
         return " ".join(parts)
+
+    def _build_media_stream(
+        self, media_path: str, video: bool, seek_time: int
+    ) -> types.MediaStream:
+        use_video = bool(video and config.VIDEO_PLAY)
+        return types.MediaStream(
+            media_path=media_path,
+            audio_parameters=types.AudioQuality.MEDIUM,
+            video_parameters=types.VideoQuality.SD_360p,
+            audio_flags=types.MediaStream.Flags.REQUIRED,
+            video_flags=(
+                types.MediaStream.Flags.AUTO_DETECT
+                if use_video
+                else types.MediaStream.Flags.IGNORE
+            ),
+            ffmpeg_parameters=self._build_ffmpeg_params(
+                media_path, use_video, seek_time
+            ),
+        )
 
     async def play_media(
         self,
@@ -378,25 +398,11 @@ class TgCall(PyTgCalls):
                 )
                 return await self.play_next(chat_id)
 
-            ffmpeg_params = self._build_ffmpeg_params(
-                media.file_path, bool(media.video), seek_time
-            )
-
-            stream = types.MediaStream(
-                media_path=media.file_path,
-                audio_parameters=types.AudioQuality.HIGH,
-                video_parameters=types.VideoQuality.HD_720p,
-                audio_flags=types.MediaStream.Flags.REQUIRED,
-                video_flags=(
-                    types.MediaStream.Flags.AUTO_DETECT
-                    if media.video
-                    else types.MediaStream.Flags.IGNORE
-                ),
-                ffmpeg_parameters=ffmpeg_params,
-            )
+            use_video = bool(media.video and config.VIDEO_PLAY)
+            stream = self._build_media_stream(media.file_path, use_video, seek_time)
 
             try:
-                await self._play_with_timeout(client, chat_id, stream, timeout=25.0)
+                await self._play_with_timeout(client, chat_id, stream, timeout=PLAY_TIMEOUT)
             except (
                 asyncio.TimeoutError,
                 TimeoutError,
@@ -408,25 +414,14 @@ class TgCall(PyTgCalls):
                     f"Retrying client.play in {chat_id} after {type(first_err).__name__}: {first_err!r}"
                 )
                 if isinstance(media, Track) and media.id:
-                    refreshed = await self._fast_download(media.id, video=media.video)
+                    refreshed = await self._fast_download(media.id, video=use_video)
                     if refreshed:
                         media.file_path = refreshed
-                        stream = types.MediaStream(
-                            media_path=media.file_path,
-                            audio_parameters=types.AudioQuality.HIGH,
-                            video_parameters=types.VideoQuality.HD_720p,
-                            audio_flags=types.MediaStream.Flags.REQUIRED,
-                            video_flags=(
-                                types.MediaStream.Flags.AUTO_DETECT
-                                if media.video
-                                else types.MediaStream.Flags.IGNORE
-                            ),
-                            ffmpeg_parameters=self._build_ffmpeg_params(
-                                media.file_path, bool(media.video), seek_time
-                            ),
+                        stream = self._build_media_stream(
+                            media.file_path, use_video, seek_time
                         )
-                await asyncio.sleep(1.0)
-                await self._play_with_timeout(client, chat_id, stream, timeout=25.0)
+                await asyncio.sleep(0.8)
+                await self._play_with_timeout(client, chat_id, stream, timeout=PLAY_TIMEOUT)
 
             media.played_at = time.time()
             if seek_time:
@@ -534,7 +529,7 @@ class TgCall(PyTgCalls):
             await self.stop(chat_id)
             await self._safe_edit_text(message, _lang["error_rtmp"])
         finally:
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(1.0)
             self.restarting[chat_id] = max(0, self.restarting[chat_id] - 1)
 
     async def replay(self, chat_id: int) -> None:
@@ -583,7 +578,7 @@ class TgCall(PyTgCalls):
                     )
                     return
 
-                is_video = getattr(current, "video", False) if current else False
+                is_video = bool(getattr(current, "video", False) and config.VIDEO_PLAY) if current else False
                 msg = await self._safe_send_message(
                     chat_id,
                     _lang["autoplay_skip"].format(skip_user)
@@ -611,7 +606,7 @@ class TgCall(PyTgCalls):
 
                     if media and not media.file_path:
                         media.file_path = await self._fast_download(
-                            media.id, video=media.video
+                            media.id, video=bool(media.video and config.VIDEO_PLAY)
                         )
 
                     if media and media.file_path:
@@ -676,7 +671,9 @@ class TgCall(PyTgCalls):
                 msg = await self._safe_send_message(chat_id=chat_id, text=text)
 
             if not media.file_path:
-                media.file_path = await self._fast_download(media.id, video=media.video)
+                media.file_path = await self._fast_download(
+                    media.id, video=bool(media.video and config.VIDEO_PLAY)
+                )
                 if not media.file_path:
                     if msg:
                         await self._safe_edit_text(
@@ -689,6 +686,8 @@ class TgCall(PyTgCalls):
             await self.play_media(chat_id, msg, media)
 
     async def ping(self) -> float:
+        if not self.clients:
+            return 0.0
         pings = [client.ping for client in self.clients]
         return round(sum(pings) / len(pings), 2)
 
