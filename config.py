@@ -1,6 +1,5 @@
 # All rights reserved.
 
-
 from os import getenv
 
 from dotenv import load_dotenv
@@ -34,9 +33,8 @@ class Config:
         self.PLAYLIST_LIMIT = _get_int("PLAYLIST_LIMIT", 25)
         self.AUTO_PLAY_LIMIT = _get_int("AUTO_PLAY_LIMIT", 15)
 
+        # Single assistant session only to keep 512 MB RAM usage low
         self.SESSION1 = getenv("SESSION", None)
-        self.SESSION2 = getenv("SESSION2", None)
-        self.SESSION3 = getenv("SESSION3", None)
 
         self.SUPPORT_CHANNEL = getenv("SUPPORT_CHANNEL", "https://t.me/SonicX_Robot")
         self.SUPPORT_CHAT = getenv("SUPPORT_CHAT", "https://t.me/SonicXSupport")
@@ -49,9 +47,11 @@ class Config:
 
         self.LANG_CODE = getenv("LANG_CODE", "en")
 
+        # Keep at most one cookie URL
         self.COOKIES_URL = [
             url for url in (getenv("COOKIES_URL") or "").split(" ") if url
-        ]
+        ][:1]
+
         self.DEFAULT_THUMB = getenv(
             "DEFAULT_THUMB", "https://te.legra.ph/file/3e40a408286d4eda24191.jpg"
         )
