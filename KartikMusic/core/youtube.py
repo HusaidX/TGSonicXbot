@@ -29,7 +29,7 @@ CHUNK_SIZE = 65536  # 64 KB for fast initial buffering without overloading serve
 
 SEARCH_RACE_TIMEOUT = 2.5
 FAST_API_TIMEOUT = 2.2
-FAST_YTDLP_TIMEOUT = 4.5
+FAST_YTDLP_TIMEOUT = 3.0
 
 VIDEO_ID_REGEX = [
     re.compile(
@@ -164,7 +164,7 @@ def _extract_direct_stream_ytdlp(
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 4,
+        "socket_timeout": 3,
         "extractor_args": {"youtube": {"player_client": ["mweb", "android"]}},
     }
     if cookie_file and os.path.exists(cookie_file):
@@ -607,8 +607,13 @@ class YouTube:
                 return "00:00"
 
         def _store_and_return(trk: Track) -> Track:
-            if len(self._search_cache) > 300:
-                self._search_cache.clear()
+            if len(self._search_cache) >= 300:
+                oldest_keys = sorted(
+                    self._search_cache.keys(),
+                    key=lambda k: self._search_cache[k][0],
+                )[:100]
+                for k in oldest_keys:
+                    self._search_cache.pop(k, None)
             self._search_cache[cache_key] = (now, trk)
             return trk
 
@@ -1171,7 +1176,7 @@ class YouTube:
 
         cookies = self.get_all_cookies()
         if cookies:
-            for cookie_file in cookies:
+            for cookie_file in cookies[:2]:
                 try:
                     direct_url = await asyncio.wait_for(
                         asyncio.to_thread(
