@@ -27,9 +27,9 @@ DEFAULT_API_URL = API_URL
 DEFAULT_API_KEY = API_KEY
 CHUNK_SIZE = 65536  # 64 KB for fast initial buffering without overloading server
 
-SEARCH_RACE_TIMEOUT = 2.5
-FAST_API_TIMEOUT = 2.2
-FAST_YTDLP_TIMEOUT = 3.0
+SEARCH_RACE_TIMEOUT = 1.8
+FAST_API_TIMEOUT = 1.6
+FAST_YTDLP_TIMEOUT = 2.5
 
 VIDEO_ID_REGEX = [
     re.compile(
@@ -61,26 +61,6 @@ YT_PROFILES = [
         "origin": "https://music.youtube.com",
         "userAgent": DEFAULT_USER_AGENT,
     },
-    {
-        "clientName": "TVHTML5",
-        "clientVersion": "7.20250101.00.00",
-        "clientId": "7",
-        "origin": "https://www.youtube.com",
-        "userAgent": (
-            "Mozilla/5.0 (SmartHub; SMART-TV; U; Linux/SmartTV) AppleWebKit/537.42 "
-            "(KHTML, like Gecko) SmartTV Safari/537.42"
-        ),
-    },
-    {
-        "clientName": "MWEB",
-        "clientVersion": "2.20250101.01.00",
-        "clientId": "2",
-        "origin": "https://m.youtube.com",
-        "userAgent": (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1"
-        ),
-    },
 ]
 
 
@@ -99,7 +79,7 @@ def extract_video_id(url_or_id: str) -> str:
 def _safe_search_ytdlp(
     query: str, cookie_file: str | None = None
 ) -> dict[str, Any]:
-    """Fast local fallback using yt-dlp (flat metadata only, no download)."""
+    """Lightweight yt-dlp fallback (flat metadata only, no download)."""
     if yt_dlp is None:
         return {"result": []}
     ydl_opts: dict[str, Any] = {
@@ -109,8 +89,8 @@ def _safe_search_ytdlp(
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 3,
-        "extractor_args": {"youtube": {"player_client": ["mweb", "android"]}},
+        "socket_timeout": 2,
+        "extractor_args": {"youtube": {"player_client": ["mweb"]}},
     }
     if cookie_file and os.path.exists(cookie_file):
         ydl_opts["cookiefile"] = cookie_file
@@ -154,7 +134,7 @@ def _safe_search_ytdlp(
 def _extract_direct_stream_ytdlp(
     url: str, video: bool = False, cookie_file: str | None = None
 ) -> str | None:
-    """Extract direct streamable URL without downloading full file (good for long videos)."""
+    """Fallback direct stream extractor using single cookie when API stream is unavailable."""
     if yt_dlp is None:
         return None
     fmt = "best[ext=mp4]/best" if video else "bestaudio[ext=m4a]/bestaudio/best"
@@ -164,8 +144,8 @@ def _extract_direct_stream_ytdlp(
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 3,
-        "extractor_args": {"youtube": {"player_client": ["mweb", "android"]}},
+        "socket_timeout": 2,
+        "extractor_args": {"youtube": {"player_client": ["mweb"]}},
     }
     if cookie_file and os.path.exists(cookie_file):
         ydl_opts["cookiefile"] = cookie_file
@@ -186,7 +166,7 @@ def _extract_direct_stream_ytdlp(
 
 
 async def download_assistant(query: str, dl_type: str) -> str:
-    """Helper to get stream URL from the API"""
+    """Helper to get stream URL from the API."""
     safe_query = urllib.parse.quote(query)
     ext = "mp3" if dl_type == "audio" else "mp4"
     if API_KEY:
@@ -196,7 +176,7 @@ async def download_assistant(query: str, dl_type: str) -> str:
 
 class YouTube:
     """
-    Universal media player and extractor supporting 80+ platforms.
+    Lightweight media extractor and stream resolver optimized for low-RAM hosting.
     """
 
     PLATFORM_PATTERNS = [
@@ -339,7 +319,7 @@ class YouTube:
         if self._client is None or self._client.closed:
             self._client = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(
-                    total=60.0, connect=4.0, sock_connect=4.0
+                    total=30.0, connect=3.0, sock_connect=3.0
                 )
             )
         return self._client
@@ -375,27 +355,29 @@ class YouTube:
                 for f in os.listdir(self.cookie_dir)
                 if f.endswith(".txt") and os.path.getsize(f"{self.cookie_dir}/{f}") > 0
             )
-            self.cookies = files
+            # Keep at most 1 cookie file to minimize memory/disk usage
+            self.cookies = files[:1]
             self.checked = True
         if not self.cookies and not self.warned:
             self.warned = True
-            logger.warning("Cookies are missing; downloads might fail.")
+            logger.debug("No cookie file loaded; relying on API/stream endpoints.")
         return self.cookies
 
     def get_cookies(self) -> str | None:
-        """Rotate through available cookies cleanly."""
+        """Return the single active cookie file if available."""
         cookies = self._ensure_cookies_loaded()
         if not cookies:
             return None
-        cookie = cookies[self._cookie_idx % len(cookies)]
-        self._cookie_idx += 1
-        return cookie
+        return cookies[0]
 
     def get_all_cookies(self) -> list[str]:
         return list(self._ensure_cookies_loaded())
 
     async def save_cookies(self, urls: list[str]) -> None:
-        logger.info("Saving cookies from urls...")
+        single_urls = [u for u in (urls or []) if u][:1]
+        if not single_urls:
+            return
+        logger.info("Saving single cookie from url...")
         os.makedirs(self.cookie_dir, exist_ok=True)
         for existing in os.listdir(self.cookie_dir):
             if existing.endswith(".txt"):
@@ -404,32 +386,28 @@ class YouTube:
                 except Exception:
                     pass
         async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=12.0)
+            timeout=aiohttp.ClientTimeout(total=8.0)
         ) as session:
-            for idx, url in enumerate(urls):
-                if not url:
-                    continue
-                if url.startswith(("http://", "https://")):
-                    link = url
-                else:
-                    name = url.split("/")[-1]
-                    link = "https://batbin.me/raw/" + name
-                try:
-                    async with session.get(link) as resp:
-                        resp.raise_for_status()
-                        content = await resp.read()
-                        if not content or not content.strip():
-                            logger.warning(f"Empty cookie content from {link}")
-                            continue
-                        file_path = f"{self.cookie_dir}/cookies_{idx}.txt"
+            url = single_urls[0]
+            if url.startswith(("http://", "https://")):
+                link = url
+            else:
+                name = url.split("/")[-1]
+                link = "https://batbin.me/raw/" + name
+            try:
+                async with session.get(link) as resp:
+                    resp.raise_for_status()
+                    content = await resp.read()
+                    if content and content.strip():
+                        file_path = f"{self.cookie_dir}/cookies_0.txt"
                         with open(file_path, "wb") as fw:
                             fw.write(content)
-                except Exception as e:
-                    logger.warning(f"Failed to download cookie from {link}: {e}")
+            except Exception as e:
+                logger.warning(f"Failed to download cookie from {link}: {e}")
         self.checked = False
         self._cookie_idx = 0
         self.cookies.clear()
-        logger.info(f"Cookies saved in {self.cookie_dir}.")
+        logger.info(f"Single cookie saved in {self.cookie_dir}.")
 
     def valid(self, url: str) -> bool:
         if not url or not isinstance(url, str):
@@ -607,11 +585,11 @@ class YouTube:
                 return "00:00"
 
         def _store_and_return(trk: Track) -> Track:
-            if len(self._search_cache) >= 300:
+            if len(self._search_cache) >= 150:
                 oldest_keys = sorted(
                     self._search_cache.keys(),
                     key=lambda k: self._search_cache[k][0],
-                )[:100]
+                )[:50]
                 for k in oldest_keys:
                     self._search_cache.pop(k, None)
             self._search_cache[cache_key] = (now, trk)
@@ -623,7 +601,7 @@ class YouTube:
                 async with client.get(
                     f"{self.api_url}/details",
                     params=params,
-                    timeout=aiohttp.ClientTimeout(total=3.0),
+                    timeout=aiohttp.ClientTimeout(total=2.5),
                 ) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -683,11 +661,10 @@ class YouTube:
             except Exception as e:
                 logger.debug(f"Error fetching details for {query}: {e}")
 
-        # Race fast search providers concurrently so the quickest one wins immediately
+        # Race fast API & InnerTube search first
         race_tasks = [
             asyncio.create_task(self._search_via_innertube(query, m_id, video)),
             asyncio.create_task(self._search_via_api(query, m_id, video)),
-            asyncio.create_task(self._search_via_videos_search(query, m_id, video)),
         ]
         try:
             pending = set(race_tasks)
@@ -713,7 +690,15 @@ class YouTube:
                 if not t.done():
                     t.cancel()
 
-        # Fast yt-dlp flat search fallback with rotated cookies
+        # Lightweight fallback via py_yt if API/InnerTube returned nothing
+        try:
+            trk = await self._search_via_videos_search(query, m_id, video)
+            if trk and trk.id:
+                return _store_and_return(trk)
+        except Exception:
+            pass
+
+        # Last-resort yt-dlp flat search fallback
         try:
             cookie_file = self.get_cookies()
             res_local = await asyncio.wait_for(
@@ -753,7 +738,7 @@ class YouTube:
             async with client.get(
                 f"{self.api_url}/playlist",
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=4.5),
+                timeout=aiohttp.ClientTimeout(total=4.0),
             ) as response:
                 if response.status == 200:
                     data = await response.json()
@@ -797,7 +782,7 @@ class YouTube:
 
         tracks = []
         try:
-            plist = await asyncio.wait_for(Playlist.get(url), timeout=5.0)
+            plist = await asyncio.wait_for(Playlist.get(url), timeout=4.5)
             for data in plist["videos"][:limit]:
                 track = Track(
                     id=data.get("id"),
@@ -834,9 +819,9 @@ class YouTube:
                 return True
 
         self._recent_prefetches[cache_key] = now
-        if len(self._recent_prefetches) > 100:
+        if len(self._recent_prefetches) > 50:
             self._recent_prefetches = {
-                k: v for k, v in self._recent_prefetches.items() if now - v < 300
+                k: v for k, v in self._recent_prefetches.items() if now - v < 180
             }
 
         client = await self.get_client()
@@ -847,7 +832,7 @@ class YouTube:
             async with client.get(
                 f"{self.api_url}/download",
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=4.0),
+                timeout=aiohttp.ClientTimeout(total=3.0),
             ):
                 return True
         except Exception as e:
@@ -856,7 +841,7 @@ class YouTube:
 
     async def _innertube_search(self, query: str, limit: int = 1) -> list[dict]:
         client = await self.get_client()
-        for prof in YT_PROFILES[:2]:
+        for prof in YT_PROFILES[:1]:
             try:
                 url = f"https://www.youtube.com/youtubei/v1/search?key={YT_API_KEY}"
                 headers = {
@@ -941,11 +926,11 @@ class YouTube:
                 continue
         return []
 
-    async def _fetch_innertube_mix(self, video_id: str, limit: int = 15) -> list[Track]:
+    async def _fetch_innertube_mix(self, video_id: str, limit: int = 12) -> list[Track]:
         results: list[Track] = []
         client = await self.get_client()
 
-        for profile in YT_PROFILES[:2]:
+        for profile in YT_PROFILES[:1]:
             try:
                 url = f"https://www.youtube.com/youtubei/v1/next?key={YT_API_KEY}"
                 headers = {
@@ -974,7 +959,7 @@ class YouTube:
                     url,
                     json=payload,
                     headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=2.5),
+                    timeout=aiohttp.ClientTimeout(total=2.2),
                 ) as resp:
                     if resp.status != 200:
                         continue
@@ -1042,7 +1027,7 @@ class YouTube:
         self, target: str, limit: int | None = None
     ) -> list[Track]:
         if not limit or limit <= 0:
-            limit = getattr(config, "AUTO_PLAY_LIMIT", 15)
+            limit = getattr(config, "AUTO_PLAY_LIMIT", 12)
         target_clean = str(target).strip()
         if not target_clean:
             return []
@@ -1096,7 +1081,7 @@ class YouTube:
         from KartikMusic import queue
 
         history = queue.get_autoplay_history(chat_id) if chat_id else []
-        limit = getattr(config, "AUTO_PLAY_LIMIT", 15)
+        limit = getattr(config, "AUTO_PLAY_LIMIT", 12)
         if len(history) >= limit and chat_id:
             queue.clear_autoplay_history(chat_id)
             history = []
@@ -1172,24 +1157,24 @@ class YouTube:
         else:
             api_stream_url = await download_assistant(url, dl_type)
 
-        asyncio.create_task(self.prefetch(url, video=video))
+        # Return fast API stream URL directly first for low latency and low RAM
+        if api_stream_url:
+            return api_stream_url
 
-        cookies = self.get_all_cookies()
-        if cookies:
-            for cookie_file in cookies[:2]:
-                try:
-                    direct_url = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            _extract_direct_stream_ytdlp, url, video, cookie_file
-                        ),
-                        timeout=FAST_YTDLP_TIMEOUT,
-                    )
-                    if direct_url:
-                        return direct_url
-                except Exception:
-                    continue
+        # Fallback to single-cookie yt-dlp extraction only if API stream URL is unavailable
+        cookie_file = self.get_cookies()
+        if cookie_file:
+            try:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(
+                        _extract_direct_stream_ytdlp, url, video, cookie_file
+                    ),
+                    timeout=FAST_YTDLP_TIMEOUT,
+                )
+            except Exception:
+                return None
 
-        return api_stream_url
+        return None
 
     async def extract_async(self, url: str) -> dict[str, Any]:
         client = await self.get_client()
