@@ -29,7 +29,7 @@ CHUNK_SIZE = 65536  # 64 KB for fast initial buffering without overloading serve
 
 SEARCH_RACE_TIMEOUT = 1.8
 FAST_API_TIMEOUT = 1.6
-FAST_YTDLP_TIMEOUT = 2.5
+FAST_YTDLP_TIMEOUT = 5.0
 
 VIDEO_ID_REGEX = [
     re.compile(
@@ -89,7 +89,7 @@ def _safe_search_ytdlp(
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 2,
+        "socket_timeout": 3,
         "extractor_args": {"youtube": {"player_client": ["mweb"]}},
     }
     if cookie_file and os.path.exists(cookie_file):
@@ -137,15 +137,19 @@ def _extract_direct_stream_ytdlp(
     """Fallback direct stream extractor using single cookie when API stream is unavailable."""
     if yt_dlp is None:
         return None
-    fmt = "best[ext=mp4]/best" if video else "bestaudio[ext=m4a]/bestaudio/best"
+    fmt = (
+        "best[ext=mp4][acodec!=none]/best[acodec!=none]/best"
+        if video
+        else "bestaudio[ext=m4a]/bestaudio/best"
+    )
     ydl_opts: dict[str, Any] = {
         "format": fmt,
         "noplaylist": True,
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 2,
-        "extractor_args": {"youtube": {"player_client": ["mweb"]}},
+        "socket_timeout": 4,
+        "extractor_args": {"youtube": {"player_client": ["mweb", "web"]}},
     }
     if cookie_file and os.path.exists(cookie_file):
         ydl_opts["cookiefile"] = cookie_file
@@ -408,6 +412,29 @@ class YouTube:
         self._cookie_idx = 0
         self.cookies.clear()
         logger.info(f"Single cookie saved in {self.cookie_dir}.")
+
+    async def _is_stream_reachable(self, url: str) -> bool:
+        """Verify stream URL responds quickly before committing to playback."""
+        if not url:
+            return False
+        client = await self.get_client()
+        timeout = aiohttp.ClientTimeout(total=3.0, connect=2.0)
+        try:
+            async with client.head(url, allow_redirects=True, timeout=timeout) as resp:
+                if resp.status < 400:
+                    return True
+        except Exception:
+            pass
+        try:
+            async with client.get(
+                url,
+                headers={"Range": "bytes=0-1023"},
+                allow_redirects=True,
+                timeout=timeout,
+            ) as resp:
+                return resp.status < 400
+        except Exception:
+            return False
 
     def valid(self, url: str) -> bool:
         if not url or not isinstance(url, str):
@@ -1157,24 +1184,24 @@ class YouTube:
         else:
             api_stream_url = await download_assistant(url, dl_type)
 
-        # Return fast API stream URL directly first for low latency and low RAM
-        if api_stream_url:
+        if api_stream_url and await self._is_stream_reachable(api_stream_url):
             return api_stream_url
 
-        # Fallback to single-cookie yt-dlp extraction only if API stream URL is unavailable
         cookie_file = self.get_cookies()
         if cookie_file:
             try:
-                return await asyncio.wait_for(
+                direct_url = await asyncio.wait_for(
                     asyncio.to_thread(
                         _extract_direct_stream_ytdlp, url, video, cookie_file
                     ),
                     timeout=FAST_YTDLP_TIMEOUT,
                 )
-            except Exception:
-                return None
+                if direct_url:
+                    return direct_url
+            except Exception as e:
+                logger.debug(f"yt-dlp fallback failed for {url}: {e}")
 
-        return None
+        return api_stream_url
 
     async def extract_async(self, url: str) -> dict[str, Any]:
         client = await self.get_client()
