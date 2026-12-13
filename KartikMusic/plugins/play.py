@@ -14,6 +14,39 @@ from KartikMusic.plugins.feed import (
     require_group_feed,
 )
 
+SERVER_BUSY_MSG = (
+    "⚠️ **Server Busy**\n\n"
+    "The bot is currently busy serving active streams on the server. "
+    "Please try again after a little while."
+)
+
+
+async def _is_server_at_capacity(chat_id: int) -> bool:
+    max_calls = getattr(config, "MAX_ACTIVE_CALLS", 5)
+    if not max_calls or max_calls <= 0:
+        return False
+
+    active_ids: set[int] = set()
+    if hasattr(queue, "get_active_chats"):
+        try:
+            raw_active = queue.get_active_chats()
+            if isinstance(raw_active, dict):
+                active_ids.update(raw_active.keys())
+            elif isinstance(raw_active, (list, set, tuple)):
+                active_ids.update(raw_active)
+        except Exception:
+            pass
+
+    if not active_ids and hasattr(queue, "active"):
+        raw_map = getattr(queue, "active", {})
+        if isinstance(raw_map, dict):
+            active_ids.update(raw_map.keys())
+
+    if chat_id in active_ids:
+        return False
+
+    return len(active_ids) >= max_calls
+
 
 def playlist_to_queue(
     chat_id: int, tracks: list, feed_type: str | None = None
@@ -62,6 +95,9 @@ async def play_hndlr(
         sent = await m.reply_text(m.lang["play_searching"])
     except Exception:
         sent = await app.send_message(m.chat.id, m.lang["play_searching"])
+
+    if not await db.get_call(m.chat.id) and await _is_server_at_capacity(m.chat.id):
+        return await sent.edit_text(SERVER_BUSY_MSG)
 
     del_cmd_task = (
         asyncio.create_task(m.delete())
