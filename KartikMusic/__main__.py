@@ -45,11 +45,12 @@ async def run_startup_sync_if_available():
     if callable(sync_fn):
         with suppress(Exception):
             await sync_fn()
-            logger.info("Initial group sync completed.")
+            logger.info("Background group sync completed.")
 
 
 async def main():
     runner = None
+    sync_task = None
     try:
         runner = await start_web_server()
         await db.connect()
@@ -70,9 +71,13 @@ async def main():
         app.bl_users.update(await db.get_blacklisted())
         logger.info(f"Loaded {len(app.sudoers)} sudo users.")
 
-        await run_startup_sync_if_available()
+        sync_task = asyncio.create_task(run_startup_sync_if_available())
         await idle()
     finally:
+        if sync_task and not sync_task.done():
+            sync_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await sync_task
         with suppress(Exception):
             await stop()
         with suppress(Exception):
