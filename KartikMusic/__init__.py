@@ -1,23 +1,17 @@
-#
-# Copyright (C) 2025-present by TheAloneTeam@Github, < https://github.com/TheAloneTeam >.
-#
-# This file is part of < https://github.com/TheAloneTeam/KartikMusic > project,
-# and is released under the "MIT License".
-# Please see < https://github.com/TheAloneTeam/KartikMusic/blob/master/LICENSE >
-#
 # All rights reserved.
-#
 
 import asyncio
 import logging
 import time
+from contextlib import suppress
 from logging.handlers import RotatingFileHandler
 
 logging.basicConfig(
     format="[%(asctime)s - %(levelname)s] - %(name)s: %(message)s",
     datefmt="%d-%b-%y %H:%M:%S",
     handlers=[
-        RotatingFileHandler("log.txt", maxBytes=10485760, backupCount=5),
+        # Keep log footprint small for low-storage / 512 MB RAM environments
+        RotatingFileHandler("log.txt", maxBytes=2097152, backupCount=1),
         logging.StreamHandler(),
     ],
     level=logging.INFO,
@@ -77,16 +71,18 @@ Kartik = TgCall()
 
 async def stop() -> None:
     logger.info("Stopping...")
-    await thumb.close()
+    with suppress(Exception):
+        await thumb.close()
     for task in tasks:
         task.cancel()
-        try:
+        with suppress(asyncio.exceptions.CancelledError):
             await task
-        except asyncio.exceptions.CancelledError:
-            pass
 
-    await app.exit()
-    await userbot.exit()
-    await db.close()
+    with suppress(Exception):
+        await userbot.exit()
+    with suppress(Exception):
+        await app.exit()
+    with suppress(Exception):
+        await db.close()
 
     logger.info("Stopped.\n")
